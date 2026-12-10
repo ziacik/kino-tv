@@ -1,0 +1,40 @@
+name: GNOME Desktop CI
+on:
+  push:
+    paths:
+      - "desktop/**"
+      - "install-desktop.sh"
+      - "app/src/main/java/**"
+      - "gradle/**"
+      - ".github/workflows/desktop-ci.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "install-desktop.sh"
+      - "app/src/main/java/**"
+      - "gradle/**"
+      - ".github/workflows/desktop-ci.yml"
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libmpv-dev pkg-config
+      - name: Build JVM helper
+        run: ./gradlew -p desktop/backend installDist test --warning-mode fail
+      - name: Native checks
+        run: |
+          bash -n install-desktop.sh
+          cargo test --manifest-path desktop/Cargo.toml
+          cargo clippy --manifest-path desktop/Cargo.toml --all-targets -- -D warnings

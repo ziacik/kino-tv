@@ -1,0 +1,235 @@
+package sk.ziacik.androidstreamplayer.desktop
+
+import java.io.File
+import java.net.ServerSocket
+import java.nio.file.Files
+import java.util.Properties
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONArray
+import org.json.JSONObject
+import sk.ziacik.androidstreamplayer.catalog.MediaType
+import sk.ziacik.androidstreamplayer.catalog.Movie
+import sk.ziacik.androidstreamplayer.catalog.TmdbMovieCatalog
+import sk.ziacik.androidstreamplayer.search.BundledSkTorrentCredentialsStore
+import sk.ziacik.androidstreamplayer.search.CompositeTorrentSearchProvider
+import sk.ziacik.androidstreamplayer.search.KnabenTorrentSearchProvider
+import sk.ziacik.androidstreamplayer.search.OkHttpSkTorrentSession
+import sk.ziacik.androidstreamplayer.search.SkTorrentCredentials
+import sk.ziacik.androidstreamplayer.search.SkTorrentSearchProvider
+import sk.ziacik.androidstreamplayer.search.SkTorrentTorrentFileFetcher
+import sk.ziacik.androidstreamplayer.search.TorrentSearchController
+import sk.ziacik.androidstreamplayer.search.TorrentSearchResult
+import sk.ziacik.androidstreamplayer.torrent.TorrServerClient
+
+private fun config(): Properties = Properties().apply {
+    val home = System.getProperty("user.home")
+    val gradleHome = System.getenv("GRADLE_USER_HOME") ?: "$home/.gradle"
+    val xdg = System.getenv("XDG_CONFIG_HOME") ?: "$home/.config"
+    listOf(File(gradleHome, "gradle.properties"), File(xdg, "kino-gnome/config.properties"))
+        .filter { it.isFile }
+        .forEach { file -> file.inputStream().use { load(it) } }
+}
+
+private fun Properties.setting(env: String, key: String): String =
+    System.getenv(env)?.takeIf { it.isNotBlank() } ?: getProperty(key, "")
+
+private fun action(command: String, key: String = ""): JSONObject =
+    JSONObject().put("command", command).put("key", key)
+
+private fun row(title: String, description: String, action: JSONObject): JSONObject =
+    JSONObject().put("title", title).put("description", description).put("action", action)
+
+private fun page(title: String, rows: List<JSONObject>): JSONObject =
+    JSONObject().put("title", title).put("rows", JSONArray(rows))
+
+private class DesktopServer : AutoCloseable {
+    private var child: Process? = null
+    private var directory: File? = null
+    private var client: TorrServerClient? = null
+
+    suspend fun ready(): TorrServerClient {
+        if (child?.isAlive == true) {
+            client?.let { return it }
+        }
+        close()
+        val port = ServerSocket(0).use { it.localPort }
+        val dir = Files.createTempDirectory("kino-torrserver-").toFile()
+        directory = dir
+        val binary = System.getenv("KINO_TORRSERVER") ?: "TorrServer"
+        try {
+            child = ProcessBuilder(binary, "--ip", "127.0.0.1", "--port", "$port", "--path", dir.absolutePath)
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .apply { environment()["GODEBUG"] = "madvdontneed=1" }
+                .start()
+            val connection = TorrServerClient(baseUrl = "http://127.0.0.1:$port".toHttpUrl())
+            connection.awaitReady()
+            check(child?.isAlive == true) { "TorrServer exited during startup" }
+            connection.configureStreamingSettings()
+            connection.assertRamCache()
+            client = connection
+            return connection
+        } catch (error: Exception) {
+            close()
+            throw error
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        child?.let { process ->
+            process.destroy()
+            if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                process.waitFor(2, TimeUnit.SECONDS)
+            }
+        }
+        child = null
+        client = null
+        directory?.deleteRecursively()
+        directory = null
+    }
+}
+
+private class Session(private val scope: CoroutineScope, settings: Properties, private val server: DesktopServer) {
+    private val apiKey = settings.setting("TMDB_API_KEY", "tmdbApiKey")
+    private val catalog = TmdbMovieCatalog(apiKey)
+    private val credentials = BundledSkTorrentCredentialsStore(
+        SkTorrentCredentials(
+            settings.setting("SKTORRENT_USERNAME", "skTorrentUsername"),
+            settings.setting("SKTORRENT_PASSWORD", "skTorrentPassword"),
+        ),
+    )
+    private val http = OkHttpSkTorrentSession()
+    private val provider = CompositeTorrentSearchProvider(
+        listOf(KnabenTorrentSearchProvider(), SkTorrentSearchProvider(credentials, http)),
+    )
+    private val fetcher = SkTorrentTorrentFileFetcher(credentials, http)
+    private val movies = mutableMapOf<String, Movie>()
+    private val torrents = mutableMapOf<String, TorrentSearchResult>()
+    private var nextTorrent = 0L
+
+    private fun movieRow(movie: Movie): JSONObject {
+        movies[movie.contentKey] = movie
+        val info = listOfNotNull(
+            movie.releaseYear?.toString(),
+            movie.voteAverage?.let { "%.1f/10".format(it) },
+            movie.overview,
+        ).joinToString(" · ")
+        return row(movie.displayTitle, info, action(
+            if (movie.mediaType == MediaType.SERIES) "seasons" else "sources",
+            movie.contentKey,
+        ))
+    }
+
+    suspend fun execute(request: JSONObject): JSONObject {
+        val key = request.optString("key")
+        return when (request.getString("command")) {
+            "trending", "search" -> {
+                check(apiKey.isNotBlank()) { "Set TMDB_API_KEY or tmdbApiKey in your local configuration." }
+                val trending = request.getString("command") == "trending"
+                val found = if (trending) catalog.trending() else catalog.search(request.getString("query"))
+                page(if (trending) "Trending" else "Search results", found.map(::movieRow))
+            }
+            "seasons" -> {
+                val show = movies.getValue(key)
+                page(show.title, catalog.seasons(show.tmdbId).map { season ->
+                    row(season.name, "${season.episodeCount} episodes",
+                        action("episodes", key).put("season", season.number))
+                })
+            }
+            "episodes" -> {
+                val show = movies.getValue(key)
+                val season = request.getInt("season")
+                page("${show.title} · Season $season", catalog.episodes(show.tmdbId, season).map { episode ->
+                    movieRow(Movie(
+                        tmdbId = show.tmdbId,
+                        imdbId = show.imdbId,
+                        title = episode.name,
+                        originalTitle = episode.name,
+                        releaseYear = episode.airYear,
+                        overview = episode.overview,
+                        voteAverage = episode.voteAverage,
+                        posterPath = show.posterPath,
+                        backdropPath = episode.stillPath ?: show.backdropPath,
+                        mediaType = MediaType.EPISODE,
+                        seriesTitle = show.title,
+                        originalSeriesTitle = show.originalTitle,
+                        seasonNumber = episode.seasonNumber,
+                        episodeNumber = episode.number,
+                    ))
+                })
+            }
+            "sources" -> {
+                val movie = movies.getValue(key)
+                val controller = TorrentSearchController(scope, catalog, provider)
+                try {
+                    controller.open(movie)
+                    val state = controller.state.first { !it.isSearching }
+                    check(state.errorMessage == null) { state.errorMessage.orEmpty() }
+                    page(movie.displayTitle, state.results.map { result ->
+                        val id = (++nextTorrent).toString()
+                        torrents[id] = result
+                        val info = listOfNotNull(
+                            result.source,
+                            result.seeders?.let { "$it seeds" },
+                            result.quality,
+                            result.releaseInfo.videoCodec?.label,
+                            result.releaseInfo.audioCodec?.label,
+                            result.releaseInfo.languages.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                            result.sizeBytes?.let { "%.2f GiB".format(it / 1073741824.0) },
+                        ).joinToString(" · ")
+                        row(result.title, info, action("play", id))
+                    })
+                } finally {
+                    controller.clear()
+                }
+            }
+            "play" -> {
+                val result = torrents.getValue(key)
+                val connection = server.ready()
+                val fileUrl = result.torrentFileUrl
+                val stream = if (fileUrl != null) {
+                    connection.prepareStreamUrl(
+                        torrentFile = fetcher.fetch(fileUrl),
+                        torrentFileName = "${result.id}.torrent",
+                        preferredFilePattern = result.preferredFilePattern,
+                    )
+                } else {
+                    connection.prepareStreamUrl(
+                        magnet = result.magnetUri,
+                        preferredFilePattern = result.preferredFilePattern,
+                    )
+                }
+                JSONObject().put("stream", stream).put("title", result.title)
+            }
+            else -> error("Unknown desktop command")
+        }
+    }
+}
+
+fun main() = runBlocking {
+    val server = DesktopServer()
+    val hook = Thread { server.close() }
+    Runtime.getRuntime().addShutdownHook(hook)
+    try {
+        val session = Session(this, config(), server)
+        val input = System.`in`.bufferedReader()
+        while (true) {
+            val line = input.readLine() ?: break
+            val response = try {
+                session.execute(JSONObject(line))
+            } catch (error: Exception) {
+                JSONObject().put("error", error.message ?: "Request failed")
+            }
+            println(response.toString())
+        }
+    } finally {
+        server.close()
+        Runtime.getRuntime().removeShutdownHook(hook)
+    }
+}
