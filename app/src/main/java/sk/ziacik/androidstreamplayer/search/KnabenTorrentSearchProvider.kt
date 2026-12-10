@@ -140,7 +140,10 @@ internal class KnabenTorrentSearchProvider(
 	}
 }
 
-internal fun fallbackQueries(movie: MovieTorrentSearchRequest): List<String> = buildList {
+internal fun fallbackQueries(
+	movie: MovieTorrentSearchRequest,
+	additionalTitles: List<String> = emptyList(),
+): List<String> = buildList {
 	fun addUnique(value: String) {
 		val normalized = value.trim().replace(Regex("\\s+"), " ")
 		if (normalized.isNotBlank() && none { it.equals(normalized, ignoreCase = true) }) {
@@ -170,6 +173,7 @@ internal fun fallbackQueries(movie: MovieTorrentSearchRequest): List<String> = b
 		movie.year?.let { addUnique("${movie.title} $it") }
 		addUnique(movie.originalTitle)
 		addUnique(movie.title)
+		additionalTitles.forEach { addUnique(it) }
 	}
 }
 

@@ -204,7 +204,16 @@ fun MovieDetailScreen(
                                 startingResultId = playbackState.startingResultId,
                                 startupErrorMessage = playbackState.startupErrorMessage,
                                 startupStats = playbackState.startupStats,
-                                onPlay = { result -> onPlay(playbackItem, result) },
+                                onPlay = { result ->
+                                    val item = if (playbackItem.isDirectSearch) {
+                                        playbackItem.copy(
+                                            title = result.title,
+                                            originalTitle = result.title,
+                                            sourceKey = result.id,
+                                        )
+                                    } else playbackItem
+                                    onPlay(item, result)
+                                },
                                 onRetry = torrentController::retry,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -228,10 +237,12 @@ private fun MovieIdentity(
         horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        MovieDetailPoster(
-            movie = movie,
-            modifier = Modifier.width(156.dp),
-        )
+        if (!movie.isDirectSearch) {
+            MovieDetailPoster(
+                movie = movie,
+                modifier = Modifier.width(156.dp),
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -247,6 +258,14 @@ private fun MovieIdentity(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+
+            if (movie.isDirectSearch) {
+                Text(
+                    text = "Direct source search · No catalog match required",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 movie.releaseYear?.let { year ->

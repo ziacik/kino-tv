@@ -87,6 +87,9 @@ fun MovieSearchScreen(
 ) {
 	val state by controller.state.collectAsState()
 	val searchRequester = remember { FocusRequester() }
+	val directRequester = remember { FocusRequester() }
+	val canSearchDirectly = state.query.trim().length >= 2
+	var directFocused by remember { mutableStateOf(false) }
 	val gridState = rememberLazyGridState()
 	val movieIds = state.results.map { it.browseKey }
 	val posterRequesters = remember(movieIds) {
@@ -112,7 +115,10 @@ fun MovieSearchScreen(
 		if (initialFocusHandled) return@LaunchedEffect
 
 		val rememberedMovieId = state.focusedMovieId
-		if (rememberedMovieId != null) {
+		if (rememberedMovieId == 0 && canSearchDirectly) {
+			directRequester.requestFocus()
+			initialFocusHandled = true
+		} else if (rememberedMovieId != null) {
 			val index = state.results.indexOfFirst { it.browseKey == rememberedMovieId }
 			if (index >= 0) {
 				gridState.scrollToItem(index)
@@ -176,13 +182,33 @@ fun MovieSearchScreen(
 							.testTag("movie-search-input")
 							.focusRequester(searchRequester)
 							.focusProperties {
-								down = firstResumeRequester ?: firstPosterRequester ?: FocusRequester.Default
+								down = firstPosterRequester ?: if (canSearchDirectly) directRequester else firstResumeRequester ?: FocusRequester.Default
+								if (canSearchDirectly) right = directRequester
 							},
 						placeholder = { Text("Movie or series") },
 						singleLine = true,
 						keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
 						keyboardActions = KeyboardActions(onSearch = { controller.searchNow() }),
 					)
+					if (canSearchDirectly) {
+						Button(
+							onClick = {
+								controller.setFocusedMovie(0)
+								onMovieSelected(Movie.directSearch(state.query))
+							},
+							modifier = Modifier
+								.testTag("movie-search-direct")
+								.focusRequester(directRequester)
+								.focusProperties {
+									left = searchRequester
+									down = firstPosterRequester ?: FocusRequester.Default
+								}
+								.onFocusChanged { directFocused = it.isFocused }
+								.border(2.dp, if (directFocused) MaterialTheme.colorScheme.secondary else Color.Transparent, RoundedCornerShape(24.dp)),
+						) {
+							Text("Search sources directly")
+						}
+					}
 				}
 
 				Spacer(Modifier.height(22.dp))
@@ -286,7 +312,7 @@ private fun ResumeWatchingRow(
 		) {
 			items(
 				items = entries,
-				key = { it.movie.tmdbId },
+				key = { it.movie.contentKey },
 			) { entry ->
 				ResumeWatchingCard(
 					entry = entry,
@@ -642,7 +668,7 @@ private fun MovieSearchEmpty() {
 			color = MaterialTheme.colorScheme.onBackground,
 		)
 		Text(
-			text = "Try the original title or a shorter search.",
+			text = "Try another title or search sources directly.",
 			style = MaterialTheme.typography.bodyMedium,
 			color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.58f),
 		)

@@ -1,6 +1,7 @@
 package sk.ziacik.androidstreamplayer.catalog
 
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -82,6 +83,33 @@ class TmdbMovieCatalog internal constructor(
             MediaType.SERIES, MediaType.EPISODE -> "tv"
         }
         return externalIdsForPath("$kind/${movie.tmdbId}")
+    }
+
+    override suspend fun localizedTitles(movie: Movie): List<String> {
+        if (movie.mediaType != MediaType.MOVIE || movie.isDirectSearch) return emptyList()
+        suspend fun optionalMetadata(path: String): JSONObject? = try {
+            requestJson(path, "TMDB localized titles")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        val translations = optionalMetadata("movie/${movie.tmdbId}/translations")
+            ?.optJSONArray("translations")
+        val alternatives = optionalMetadata("movie/${movie.tmdbId}/alternative_titles")
+            ?.optJSONArray("titles")
+        return buildList<String> {
+            for (index in 0 until (translations?.length() ?: 0)) {
+                val item = translations?.optJSONObject(index) ?: continue
+                if (item.optString("iso_639_1") !in setOf("sk", "cs")) continue
+                item.optJSONObject("data")?.optNullableString("title")?.let(::add)
+            }
+            for (index in 0 until (alternatives?.length() ?: 0)) {
+                val item = alternatives?.optJSONObject(index) ?: continue
+                if (item.optString("iso_3166_1") !in setOf("SK", "CZ")) continue
+                item.optNullableString("title")?.let(::add)
+            }
+        }.distinctBy { it.lowercase() }
     }
 
     override suspend fun seasons(tmdbId: Int): List<SeriesSeason> {

@@ -13,6 +13,7 @@ data class MovieTorrentSearchRequest(
     val originalSeriesTitle: String? = null,
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
+    val localizedTitles: List<String> = emptyList(),
 ) {
     val episodeCode: String?
         get() = if (mediaType == MediaType.EPISODE && seasonNumber != null && episodeNumber != null) {

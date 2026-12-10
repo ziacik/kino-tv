@@ -33,12 +33,20 @@ class TorrentSearchController(
 		)
 
 		searchJob = scope.launch {
-			val imdbId = try {
+			val imdbId = if (movie.isDirectSearch) null else try {
 				catalog.externalIds(movie).imdbId ?: movie.imdbId
 			} catch (error: CancellationException) {
 				throw error
 			} catch (_: Throwable) {
 				movie.imdbId
+			}
+ 
+			val localizedTitles = if (movie.isDirectSearch) emptyList() else try {
+				catalog.localizedTitles(movie)
+			} catch (error: CancellationException) {
+				throw error
+			} catch (_: Exception) {
+				emptyList()
 			}
 
 			val request = MovieTorrentSearchRequest(
@@ -52,6 +60,7 @@ class TorrentSearchController(
 				originalSeriesTitle = movie.originalSeriesTitle,
 				seasonNumber = movie.seasonNumber,
 				episodeNumber = movie.episodeNumber,
+				localizedTitles = localizedTitles,
 			)
 
 			try {

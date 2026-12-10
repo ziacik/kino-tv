@@ -17,7 +17,7 @@ internal class SkTorrentSearchProvider(
         ensureAuthenticated(credentials)
 
         val merged = linkedMapOf<String, TorrentSearchResult>()
-        fallbackQueries(movie).forEach { query ->
+        fallbackQueries(movie, movie.localizedTitles).forEach { query ->
             searchQuery(query, movie.mediaType)
                 .filter { result -> result.matchesEpisodeRequest(movie) }
                 .forEach { result ->
