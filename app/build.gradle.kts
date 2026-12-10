@@ -25,6 +25,10 @@ val releaseKeystorePassword = System.getenv("KINO_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("KINO_KEY_ALIAS")
 val releaseKeyPassword = System.getenv("KINO_KEY_PASSWORD")
 val torrServerAssets = mapOf(
+    "x86_64" to Pair(
+        "TorrServer-android-amd64",
+        "b0ffd094e22e09b41e171bc0f06f865bcd8da9e089501e58d65b5dbe79249d54",
+    ),
     "arm64-v8a" to Pair(
         "TorrServer-android-arm64",
         "760f18c6837c7fc1c440726a14e7534e3baca914b780fbc3ec28a38b6158aaf0",
