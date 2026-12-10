@@ -97,7 +97,7 @@ jobs:
         run: |
           apk='app/build/outputs/apk/release/app-release.apk'
           test -f "$apk"
-          for abi in arm64-v8a armeabi-v7a; do
+          for abi in arm64-v8a armeabi-v7a x86_64; do
             unzip -p "$apk" "lib/$abi/libtorrserver.so" > /dev/null
           done
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
