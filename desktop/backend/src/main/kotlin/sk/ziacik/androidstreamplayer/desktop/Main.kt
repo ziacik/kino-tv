@@ -6,6 +6,8 @@ import java.nio.file.Files
 import java.util.Properties
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -23,7 +25,12 @@ import sk.ziacik.androidstreamplayer.search.SkTorrentSearchProvider
 import sk.ziacik.androidstreamplayer.search.SkTorrentTorrentFileFetcher
 import sk.ziacik.androidstreamplayer.search.TorrentSearchController
 import sk.ziacik.androidstreamplayer.search.TorrentSearchResult
+import sk.ziacik.androidstreamplayer.playback.PlaybackController
+import sk.ziacik.androidstreamplayer.subtitle.OpenSubtitlesSubtitleProvider
 import sk.ziacik.androidstreamplayer.torrent.TorrServerClient
+import sk.ziacik.androidstreamplayer.torrent.TorrServerRuntime
+import sk.ziacik.androidstreamplayer.torrent.TorrServerTorrentStreamer
+import sk.ziacik.androidstreamplayer.torrent.TorrentStartupStats
 
 private fun config(): Properties = Properties().apply {
     val home = System.getProperty("user.home")
@@ -46,12 +53,12 @@ private fun row(title: String, description: String, action: JSONObject): JSONObj
 private fun page(title: String, rows: List<JSONObject>): JSONObject =
     JSONObject().put("title", title).put("rows", JSONArray(rows))
 
-private class DesktopServer : AutoCloseable {
+private class DesktopServer : AutoCloseable, TorrServerRuntime {
     private var child: Process? = null
     private var directory: File? = null
     private var client: TorrServerClient? = null
 
-    suspend fun ready(): TorrServerClient {
+    private suspend fun ready(): TorrServerClient {
         if (child?.isAlive == true) {
             client?.let { return it }
         }
@@ -78,6 +85,37 @@ private class DesktopServer : AutoCloseable {
             throw error
         }
     }
+
+    override suspend fun ensureReady() {
+        ready()
+    }
+
+    override suspend fun prepareStreamUrl(magnet: String): String =
+        ready().prepareStreamUrl(magnet)
+
+    override suspend fun prepareStreamUrl(
+        magnet: String,
+        preferredFilePattern: String?,
+        onStartupStats: (TorrentStartupStats) -> Unit,
+    ): String = ready().prepareStreamUrl(
+        magnet = magnet,
+        preferredFilePattern = preferredFilePattern,
+        onStartupStats = onStartupStats,
+    )
+
+    override suspend fun prepareStreamUrl(
+        torrentFile: ByteArray,
+        torrentFileName: String,
+        preferredFilePattern: String?,
+        onStartupStats: (TorrentStartupStats) -> Unit,
+    ): String = ready().prepareStreamUrl(
+        torrentFile = torrentFile,
+        torrentFileName = torrentFileName,
+        preferredFilePattern = preferredFilePattern,
+        onStartupStats = onStartupStats,
+    )
+
+    override suspend fun stop() = withContext(Dispatchers.IO) { close() }
 
     @Synchronized
     override fun close() {
@@ -110,8 +148,62 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
     )
     private val fetcher = SkTorrentTorrentFileFetcher(credentials, http)
     private val movies = mutableMapOf<String, Movie>()
-    private val torrents = mutableMapOf<String, TorrentSearchResult>()
+    private val torrents = mutableMapOf<String, Pair<Movie, TorrentSearchResult>>()
     private var nextTorrent = 0L
+    private val playerEvents = mutableListOf<JSONObject>()
+    private val subtitles = OpenSubtitlesSubtitleProvider(
+        apiKey = settings.setting("OPENSUBTITLES_API_KEY", "opensubtitlesApiKey"),
+        cacheDir = File(
+            System.getenv("XDG_CACHE_HOME") ?: "${System.getProperty("user.home")}/.cache",
+            "kino-gnome/subtitles",
+        ),
+    )
+    private val playback = PlaybackController(
+        scope = scope,
+        streamer = TorrServerTorrentStreamer(server, fetcher::fetch),
+        subtitleSearch = subtitles::search,
+        subtitleDownload = subtitles::download,
+        onStreamReady = { source ->
+            playerEvents.add(JSONObject().put("stream", source.uri))
+        },
+        onSubtitleSelected = { track ->
+            playerEvents.add(JSONObject().put("subtitle", track?.path ?: JSONObject.NULL))
+        },
+    )
+
+    private fun playbackReply(poll: Boolean = false): JSONObject {
+        val state = playback.state.value
+        val subtitleState = state.subtitles
+        val reply = JSONObject()
+            .put("playback", true)
+            .put("poll", poll)
+            .put("status", state.status ?: JSONObject.NULL)
+            .put("events", JSONArray(playerEvents.toList()))
+            .put("subtitles", JSONObject()
+                .put("searching", subtitleState.isSearching)
+                .put("selected", subtitleState.selectedId ?: JSONObject.NULL)
+                .put("loading", subtitleState.loadingId ?: JSONObject.NULL)
+                .put("message", subtitleState.message ?: JSONObject.NULL)
+                .put("options", JSONArray(subtitleState.options.map { option ->
+                    JSONObject().put("id", option.id)
+                        .put("label", option.label + " · " + option.release)
+                })),
+            )
+        state.startupStats?.let { stats ->
+            reply.put("stats", JSONObject()
+                .put("seeders", stats.connectedSeeders)
+                .put("peers", stats.activePeers)
+                .put("speed", stats.downloadSpeedBytesPerSecond)
+                .put("preloaded", stats.preloadedBytes)
+                .put("target", stats.preloadSizeBytes))
+        }
+        playerEvents.clear()
+        return reply
+    }
+
+    fun close() {
+        playback.exit()
+    }
 
     private fun movieRow(movie: Movie): JSONObject {
         movies[movie.contentKey] = movie
@@ -173,7 +265,7 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
                     check(state.errorMessage == null) { state.errorMessage.orEmpty() }
                     page(movie.displayTitle, state.results.map { result ->
                         val id = (++nextTorrent).toString()
-                        torrents[id] = result
+                        torrents[id] = movie to result
                         val info = listOfNotNull(
                             result.source,
                             result.seeders?.let { "$it seeds" },
@@ -190,22 +282,23 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
                 }
             }
             "play" -> {
-                val result = torrents.getValue(key)
-                val connection = server.ready()
-                val fileUrl = result.torrentFileUrl
-                val stream = if (fileUrl != null) {
-                    connection.prepareStreamUrl(
-                        torrentFile = fetcher.fetch(fileUrl),
-                        torrentFileName = "${result.id}.torrent",
-                        preferredFilePattern = result.preferredFilePattern,
-                    )
-                } else {
-                    connection.prepareStreamUrl(
-                        magnet = result.magnetUri,
-                        preferredFilePattern = result.preferredFilePattern,
-                    )
-                }
-                JSONObject().put("stream", stream).put("title", result.title)
+                val (movie, result) = torrents.getValue(key)
+                playerEvents.clear()
+                playback.play(movie, result)
+                playbackReply()
+            }
+            "playback_state" -> playbackReply(poll = true)
+            "subtitle" -> {
+                val option = if (key == "off") null else
+                    playback.state.value.subtitles.options.firstOrNull { it.id == key }
+                        ?: error("Unknown subtitle option")
+                playback.selectSubtitle(option)
+                playbackReply()
+            }
+            "stop" -> {
+                playback.exit()
+                playerEvents.clear()
+                playbackReply()
             }
             else -> error("Unknown desktop command")
         }
@@ -220,7 +313,7 @@ fun main() = runBlocking {
         val session = Session(this, config(), server)
         val input = System.`in`.bufferedReader()
         while (true) {
-            val line = input.readLine() ?: break
+            val line = withContext(Dispatchers.IO) { input.readLine() } ?: break
             val response = try {
                 session.execute(JSONObject(line))
             } catch (error: Exception) {
@@ -228,6 +321,7 @@ fun main() = runBlocking {
             }
             println(response.toString())
         }
+        session.close()
     } finally {
         server.close()
         Runtime.getRuntime().removeShutdownHook(hook)

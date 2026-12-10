@@ -1,6 +1,7 @@
 package sk.ziacik.androidstreamplayer.playback
 
-import android.util.Log
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -271,9 +272,7 @@ class PlaybackController(
 	}
 
 	private fun logSubtitleError(message: String, error: Throwable) {
-		// android.util.Log throws in plain JVM unit tests; on-device this still emits
-		// the full stacktrace while keeping error handling itself side-effect free.
-		runCatching { Log.e(TAG, message, error) }
+		runCatching { Logger.getLogger(TAG).log(Level.WARNING, message, error) }
 	}
 
 	private companion object {

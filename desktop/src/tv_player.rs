@@ -123,6 +123,18 @@ impl TvPlayer {
             .map_err(|err| format!("Cannot play stream: {err}"))
     }
 
+    pub fn stop(&self) -> Result<(), String> {
+        self.engine.command("stop", &[]).map_err(|err| err.to_string())
+    }
+
+    pub fn select_subtitle(&self, path: Option<&str>) -> Result<(), String> {
+        match path {
+            Some(path) => self.engine.command("sub-add", &[path, "select"]),
+            None => self.engine.set_property("sid", "no"),
+        }
+        .map_err(|err| format!("mpv subtitles: {err}"))
+    }
+
     pub fn toggle_pause(&self) -> Result<bool, String> {
         let next = !self.engine.is_paused();
         self.engine

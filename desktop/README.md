@@ -2,7 +2,7 @@
 
 Native GTK4/libadwaita frontend with embedded libmpv via GTK GLArea, adapted from Kanálik.
 The JVM helper compiles the **same Kotlin catalog, torrent providers, release parser,
-search controller and TorrServer client** as Android, with no Android SDK required.
+search controller, PlaybackController, TorrServerTorrentStreamer, OpenSubtitles provider and TorrServer client** as Android, with no Android SDK required.
 The Android APK and release workflow are unchanged.
 
 ## Dependencies
@@ -26,7 +26,7 @@ the APK: TMDB_API_KEY / tmdbApiKey, SKTORRENT_USERNAME / skTorrentUsername,
 SKTORRENT_PASSWORD / skTorrentPassword. It also reads optional
 `~/.config/kino-gnome/config.properties` (XDG_CONFIG_HOME is honored).
 Do not commit credentials; restrict the local config file to your user.
-SkTorrent is optional, TMDB is required for catalog browsing.
+SkTorrent is optional, TMDB is required for catalog browsing. Use OPENSUBTITLES_API_KEY / opensubtitlesApiKey for the shared subtitle provider. Exact matches are selected automatically by the same PlaybackController as Android; choose another subtitle or Off from the desktop dropdown.
 
 ## Install
 
@@ -47,5 +47,5 @@ Run the installer again after pulling changes. Uninstall with
 Trending, movie/series search, seasons, episodes, source selection, release
 metadata and embedded playback are included. Pause and window fullscreen are
 available. This is a desktop integration preview, not a port of Compose TV UI:
-poster grids, seek/OSD, resume, subtitles, audio-track menu, updates, Android
+poster grids, seek/OSD, resume, audio-track menu, updates, Android
 focus and Media3-specific behavior are not implemented or validated by it.

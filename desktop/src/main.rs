@@ -55,6 +55,15 @@ fn backend(
 struct Ui {
     pages: RefCell<Vec<Value>>,
     pending: Cell<bool>,
+    poll_pending: Cell<bool>,
+    playback_active: Cell<bool>,
+    file_loaded: Cell<bool>,
+    pending_subtitle: RefCell<Option<Option<String>>>,
+    subtitle_options: RefCell<Value>,
+    updating_subtitles: Cell<bool>,
+    subtitles: gtk::ComboBoxText,
+    subtitle_status: gtk::Label,
+    playback_status: gtk::Label,
     send: mpsc::Sender<Value>,
     header: gtk::Box,
     back: gtk::Button,
@@ -69,9 +78,18 @@ impl Ui {
         if self.pending.get() {
             return;
         }
+        let value_is_play = value["command"] == "play";
         if self.send.send(value).is_err() {
             self.status.set_text("Backend is unavailable");
             return;
+        }
+        if value_is_play {
+            self.playback_active.set(true);
+            self.file_loaded.set(false);
+            self.pending_subtitle.borrow_mut().take();
+            if let Err(error) = self.player.stop() {
+                self.playback_status.set_text(&error);
+            }
         }
         self.pending.set(true);
         self.header.set_sensitive(false);
@@ -117,17 +135,100 @@ impl Ui {
         }
     }
 
+    fn apply_subtitle(&self, path: Option<&str>) {
+        if let Err(error) = self.player.select_subtitle(path) {
+            self.subtitle_status.set_text(&error);
+        }
+    }
+
+    fn receive_playback(&self, reply: &Value) {
+        let state = reply["status"].as_str().unwrap_or("");
+        if state == "Preparing stream…" {
+            let peers = reply["stats"]["peers"].as_i64().unwrap_or(0);
+            let seeders = reply["stats"]["seeders"].as_i64().unwrap_or(0);
+            self.playback_status
+                .set_text(&format!("{state} · {peers} peers · {seeders} seeds"));
+        } else if state != "Playing" || !self.file_loaded.get() {
+            self.playback_status.set_text(state);
+        }
+        if let Some(events) = reply["events"].as_array() {
+            for event in events {
+                if let Some(url) = event["stream"].as_str() {
+                    self.file_loaded.set(false);
+                    if let Err(error) = self.player.load(url) {
+                        self.playback_status.set_text(&error);
+                    }
+                }
+                if let Some(track) = event.get("subtitle") {
+                    let path = track.as_str();
+                    if self.file_loaded.get() {
+                        self.apply_subtitle(path);
+                    } else {
+                        *self.pending_subtitle.borrow_mut() = Some(path.map(str::to_owned));
+                    }
+                }
+            }
+        }
+        let subs = &reply["subtitles"];
+        self.updating_subtitles.set(true);
+        if *self.subtitle_options.borrow() != subs["options"] {
+            self.subtitles.remove_all();
+            self.subtitles.append(Some("off"), "Subtitles off");
+            if let Some(options) = subs["options"].as_array() {
+                for option in options {
+                    if let (Some(id), Some(label)) =
+                        (option["id"].as_str(), option["label"].as_str())
+                    {
+                        self.subtitles.append(Some(id), label);
+                    }
+                }
+            }
+            *self.subtitle_options.borrow_mut() = subs["options"].clone();
+        }
+        let active = subs["loading"]
+            .as_str()
+            .or_else(|| subs["selected"].as_str())
+            .unwrap_or("off");
+        self.subtitles.set_active_id(Some(active));
+        self.subtitles.set_sensitive(state == "Playing");
+        self.updating_subtitles.set(false);
+        let message = if subs["searching"] == true {
+            "Finding subtitles…"
+        } else if subs["loading"].is_string() {
+            "Downloading subtitles…"
+        } else {
+            subs["message"].as_str().unwrap_or("")
+        };
+        self.subtitle_status.set_text(message);
+        if state != "Preparing stream…" && state != "Playing" {
+            self.playback_active.set(false);
+        }
+    }
+
+    fn poll(&self) {
+        if self.playback_active.get()
+            && !self.pending.get()
+            && !self.poll_pending.get()
+            && self.send.send(json!({"command": "playback_state"})).is_ok()
+        {
+            self.poll_pending.set(true);
+        }
+    }
+
     fn receive(self: &Rc<Self>, reply: Value) {
+        if reply["poll"] == true {
+            self.poll_pending.set(false);
+            self.receive_playback(&reply);
+            return;
+        }
         self.pending.set(false);
         self.header.set_sensitive(true);
         self.list.set_sensitive(true);
         if let Some(error) = reply["error"].as_str() {
             self.status.set_text(error);
-        } else if let Some(url) = reply["stream"].as_str() {
-            match self.player.load(url) {
-                Ok(()) => self.status.set_text("Buffering…"),
-                Err(error) => self.status.set_text(&error),
-            }
+        } else if reply["playback"] == true {
+            self.receive_playback(&reply);
+            self.status.set_text("Ready");
         } else {
             self.pages.borrow_mut().push(reply);
             self.render();
@@ -198,7 +299,17 @@ fn activate(app: &adw::Application) {
     let player_controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     player_controls.append(&pause);
     player_controls.append(&fullscreen);
+    let subtitles = gtk::ComboBoxText::new();
+    subtitles.append(Some("off"), "Subtitles off");
+    subtitles.set_active_id(Some("off"));
+    subtitles.set_sensitive(false);
+    player_controls.append(&subtitles);
     video.append(&player_controls);
+    let playback_status = gtk::Label::new(None);
+    let subtitle_status = gtk::Label::new(None);
+    subtitle_status.set_wrap(true);
+    video.append(&playback_status);
+    video.append(&subtitle_status);
     split.set_end_child(Some(&video));
     root.append(&split);
     let status = gtk::Label::new(Some("Starting…"));
@@ -218,6 +329,15 @@ fn activate(app: &adw::Application) {
     let ui = Rc::new(Ui {
         pages: RefCell::new(Vec::new()),
         pending: Cell::new(false),
+        poll_pending: Cell::new(false),
+        playback_active: Cell::new(false),
+        file_loaded: Cell::new(false),
+        pending_subtitle: RefCell::new(None),
+        subtitle_options: RefCell::new(Value::Null),
+        updating_subtitles: Cell::new(false),
+        subtitles: subtitles.clone(),
+        subtitle_status,
+        playback_status,
         send,
         header: controls,
         back: back.clone(),
@@ -228,11 +348,11 @@ fn activate(app: &adw::Application) {
     });
     let weak = Rc::downgrade(&ui);
     back.connect_clicked(move |_| {
-        if let Some(ui) = weak.upgrade() {
-            if ui.pages.borrow().len() > 1 {
-                ui.pages.borrow_mut().pop();
-                ui.render();
-            }
+        if let Some(ui) = weak.upgrade()
+            && ui.pages.borrow().len() > 1
+        {
+            ui.pages.borrow_mut().pop();
+            ui.render();
         }
     });
     let weak = Rc::downgrade(&ui);
@@ -258,6 +378,15 @@ fn activate(app: &adw::Application) {
                 Ok(false) => ui.status.set_text("Playing"),
                 Err(error) => ui.status.set_text(&error),
             }
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    subtitles.connect_changed(move |combo| {
+        if let Some(ui) = weak.upgrade()
+            && !ui.updating_subtitles.get()
+            && let Some(id) = combo.active_id()
+        {
+            ui.request(json!({"command": "subtitle", "key": id.as_str()}));
         }
     });
     let weak_window = window.downgrade();
@@ -288,15 +417,22 @@ fn activate(app: &adw::Application) {
         }
         for event in ui.player.events() {
             match event {
-                PlaybackEvent::Loaded => ui.status.set_text("Buffering…"),
-                PlaybackEvent::PlaybackRestart => ui.status.set_text(
+                PlaybackEvent::Loaded => {
+                    ui.file_loaded.set(true);
+                    if let Some(track) = ui.pending_subtitle.borrow_mut().take() {
+                        ui.apply_subtitle(track.as_deref());
+                    }
+                    ui.playback_status.set_text("Buffering…");
+                }
+                PlaybackEvent::PlaybackRestart => ui.playback_status.set_text(
                     if ui.player.is_paused() { "Paused" } else { "Playing" },
                 ),
-                PlaybackEvent::Failed { message, .. } => ui.status.set_text(&message),
-                PlaybackEvent::Ended { .. } => ui.status.set_text("Playback ended"),
+                PlaybackEvent::Failed { message, .. } => ui.playback_status.set_text(&message),
+                PlaybackEvent::Ended { .. } => ui.playback_status.set_text("Playback ended"),
                 _ => {}
             }
         }
+        ui.poll();
         glib::ControlFlow::Continue
     });
     window.present();
