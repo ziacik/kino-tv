@@ -60,6 +60,7 @@ struct Ui {
     file_loaded: Cell<bool>,
     pending_subtitle: RefCell<Option<Option<String>>>,
     subtitle_options: RefCell<Value>,
+    subtitle_error: RefCell<Option<String>>,
     updating_subtitles: Cell<bool>,
     subtitles: gtk::DropDown,
     playback_id: Cell<i64>,
@@ -95,6 +96,7 @@ impl Ui {
             self.resume_ms.set(0);
             self.file_loaded.set(false);
             *self.pending_subtitle.borrow_mut() = None;
+            *self.subtitle_error.borrow_mut() = None;
             if let Err(error) = self.player.stop() {
                 self.playback_status.set_text(&error);
             }
@@ -144,9 +146,7 @@ impl Ui {
     }
 
     fn apply_subtitle(&self, path: Option<&str>) {
-        if let Err(error) = self.player.select_subtitle(path) {
-            self.subtitle_status.set_text(&error);
-        }
+        *self.subtitle_error.borrow_mut() = self.player.select_subtitle(path).err();
     }
 
     fn receive_playback(&self, reply: &Value) {
@@ -211,7 +211,8 @@ impl Ui {
         } else {
             subs["message"].as_str().unwrap_or("")
         };
-        self.subtitle_status.set_text(message);
+        let error = self.subtitle_error.borrow();
+        self.subtitle_status.set_text(error.as_deref().unwrap_or(message));
         if state != "Preparing stream…" && state != "Playing" {
             self.playback_active.set(false);
         }
@@ -241,7 +242,11 @@ impl Ui {
         if reply["poll"] == true {
             self.poll_pending.set(false);
             if !self.ignore_poll.get() {
-                self.receive_playback(&reply);
+                if let Some(error) = reply["error"].as_str() {
+                    self.status.set_text(error);
+                } else {
+                    self.receive_playback(&reply);
+                }
             }
             return;
         }
@@ -365,6 +370,7 @@ fn activate(app: &adw::Application) {
         file_loaded: Cell::new(false),
         pending_subtitle: RefCell::new(None),
         subtitle_options: RefCell::new(Value::Null),
+        subtitle_error: RefCell::new(None),
         updating_subtitles: Cell::new(false),
         subtitles: subtitles.clone(),
         playback_id: Cell::new(0),

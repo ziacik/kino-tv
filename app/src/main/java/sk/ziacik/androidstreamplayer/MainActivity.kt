@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
 			dataPath = File(noBackupFilesDir, TORRSERVER_DATA_DIR).absolutePath,
 			client = torrServerClient,
 			scope = cleanupScope,
+			logLine = { line -> Log.i("TorrServer", line) },
 		)
 		torrentRuntime = LocalTorrServerRuntime(
 			process = torrServerProcess,

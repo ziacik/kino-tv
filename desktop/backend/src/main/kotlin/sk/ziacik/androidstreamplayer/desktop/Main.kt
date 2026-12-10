@@ -6,9 +6,10 @@ import java.nio.file.Files
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.StandardCopyOption
 import java.util.Properties
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.first
@@ -34,9 +35,9 @@ import sk.ziacik.androidstreamplayer.search.TorrentSearchResult
 import sk.ziacik.androidstreamplayer.playback.PlaybackController
 import sk.ziacik.androidstreamplayer.subtitle.OpenSubtitlesSubtitleProvider
 import sk.ziacik.androidstreamplayer.torrent.TorrServerClient
-import sk.ziacik.androidstreamplayer.torrent.TorrServerRuntime
+import sk.ziacik.androidstreamplayer.torrent.LocalTorrServerRuntime
+import sk.ziacik.androidstreamplayer.torrent.TorrServerProcess
 import sk.ziacik.androidstreamplayer.torrent.TorrServerTorrentStreamer
-import sk.ziacik.androidstreamplayer.torrent.TorrentStartupStats
 import sk.ziacik.androidstreamplayer.watch.WatchProgressEntry
 import sk.ziacik.androidstreamplayer.watch.WatchProgressJson
 import sk.ziacik.androidstreamplayer.watch.WatchProgressRepository
@@ -63,89 +64,38 @@ private fun row(title: String, description: String, action: JSONObject): JSONObj
 private fun page(title: String, rows: List<JSONObject>): JSONObject =
     JSONObject().put("title", title).put("rows", JSONArray(rows))
 
-private class DesktopServer : AutoCloseable, TorrServerRuntime {
-    private var child: Process? = null
-    private var directory: File? = null
-    private var client: TorrServerClient? = null
+// Platform adapter: choose a Linux executable, private data directory and
+// loopback port. Process lifecycle, RAM-cache setup and streaming are shared.
+private class DesktopServer {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val port = ServerSocket(0).use { it.localPort }
+    private val directory = Files.createTempDirectory("kino-torrserver-").toFile()
+    private val client = TorrServerClient(baseUrl = "http://127.0.0.1:$port".toHttpUrl())
+    val runtime = LocalTorrServerRuntime(
+        process = TorrServerProcess(
+            binaryPath = System.getenv("KINO_TORRSERVER") ?: "TorrServer",
+            dataPath = directory.absolutePath,
+            client = client,
+            scope = scope,
+            validateBinary = false,
+            port = port,
+        ),
+        client = client,
+    )
 
-    private suspend fun ready(): TorrServerClient {
-        if (child?.isAlive == true) {
-            client?.let { return it }
-        }
-        close()
-        val port = ServerSocket(0).use { it.localPort }
-        val dir = Files.createTempDirectory("kino-torrserver-").toFile()
-        directory = dir
-        val binary = System.getenv("KINO_TORRSERVER") ?: "TorrServer"
+    suspend fun close() {
         try {
-            child = ProcessBuilder(binary, "--ip", "127.0.0.1", "--port", "$port", "--path", dir.absolutePath)
-                .redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .apply { environment()["GODEBUG"] = "madvdontneed=1" }
-                .start()
-            val connection = TorrServerClient(baseUrl = "http://127.0.0.1:$port".toHttpUrl())
-            connection.awaitReady()
-            check(child?.isAlive == true) { "TorrServer exited during startup" }
-            connection.configureStreamingSettings()
-            connection.assertRamCache()
-            client = connection
-            return connection
-        } catch (error: Exception) {
-            close()
-            throw error
+            runtime.stop()
+        } finally {
+            scope.cancel()
+            directory.deleteRecursively()
         }
-    }
-
-    override suspend fun ensureReady() {
-        ready()
-    }
-
-    override suspend fun prepareStreamUrl(magnet: String): String =
-        ready().prepareStreamUrl(magnet)
-
-    override suspend fun prepareStreamUrl(
-        magnet: String,
-        preferredFilePattern: String?,
-        onStartupStats: (TorrentStartupStats) -> Unit,
-    ): String = ready().prepareStreamUrl(
-        magnet = magnet,
-        preferredFilePattern = preferredFilePattern,
-        onStartupStats = onStartupStats,
-    )
-
-    override suspend fun prepareStreamUrl(
-        torrentFile: ByteArray,
-        torrentFileName: String,
-        preferredFilePattern: String?,
-        onStartupStats: (TorrentStartupStats) -> Unit,
-    ): String = ready().prepareStreamUrl(
-        torrentFile = torrentFile,
-        torrentFileName = torrentFileName,
-        preferredFilePattern = preferredFilePattern,
-        onStartupStats = onStartupStats,
-    )
-
-    override suspend fun stop() = withContext(Dispatchers.IO) { close() }
-
-    @Synchronized
-    override fun close() {
-        child?.let { process ->
-            process.destroy()
-            if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                process.waitFor(2, TimeUnit.SECONDS)
-            }
-        }
-        child = null
-        client = null
-        directory?.deleteRecursively()
-        directory = null
     }
 }
 
 private class DesktopWatchStorage : WatchProgressStorage {
     private val file = File(
-        System.getenv("XDG_DATA_HOME") ?: "${System.getProperty("user.home")}/.local/share",
+        System.getenv("XDG_STATE_HOME") ?: "${System.getProperty("user.home")}/.local/state",
         "kino-gnome/watch-progress.json",
     )
 
@@ -203,7 +153,7 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
     )
     private val playback = PlaybackController(
         scope = scope,
-        streamer = TorrServerTorrentStreamer(server, fetcher::fetch),
+        streamer = TorrServerTorrentStreamer(server.runtime, fetcher::fetch),
         subtitleSearch = subtitles::search,
         subtitleDownload = subtitles::download,
         onStreamReady = { source ->
@@ -388,17 +338,19 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
 
 fun main() = runBlocking {
     val server = DesktopServer()
-    val hook = Thread { server.close() }
+    val hook = Thread { runBlocking { server.close() } }
     Runtime.getRuntime().addShutdownHook(hook)
     try {
         val session = Session(this, config(), server)
         val input = System.`in`.bufferedReader()
         while (true) {
             val line = withContext(Dispatchers.IO) { input.readLine() } ?: break
+            val request = runCatching { JSONObject(line) }.getOrNull()
             val response = try {
-                session.execute(JSONObject(line))
+                session.execute(requireNotNull(request))
             } catch (error: Exception) {
                 JSONObject().put("error", error.message ?: "Request failed")
+                    .put("poll", request?.optString("command") == "playback_state")
             }
             println(response.toString())
         }

@@ -1,6 +1,5 @@
 package sk.ziacik.androidstreamplayer.torrent
 
-import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -9,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -18,12 +18,13 @@ import kotlinx.coroutines.withContext
 internal fun buildTorrServerCommand(
     binaryPath: String,
     dataPath: String,
+    port: Int = 18090,
 ): List<String> = listOf(
     binaryPath,
     "--ip",
     "127.0.0.1",
     "--port",
-    "18090",
+    port.toString(),
     "--path",
     dataPath,
 )
@@ -83,7 +84,8 @@ internal class TorrServerProcess(
     private val client: TorrServerControlClient,
     private val scope: CoroutineScope,
     private val validateBinary: Boolean = true,
-    private val logLine: (String) -> Unit = { line -> Log.i(LOG_TAG, line) },
+    private val logLine: (String) -> Unit = { line -> System.err.println(line) },
+    private val port: Int = 18090,
 ) {
     private val lifecycleMutex = Mutex()
     private var child: TorrServerChildProcess? = null
@@ -106,7 +108,7 @@ internal class TorrServerProcess(
             }
 
             launcher.launch(
-                command = buildTorrServerCommand(binaryPath, dataPath),
+                command = buildTorrServerCommand(binaryPath, dataPath, port),
                 environment = mapOf("GODEBUG" to "madvdontneed=1"),
             )
         }
@@ -124,10 +126,12 @@ internal class TorrServerProcess(
             client.configureStreamingSettings()
             client.assertRamCache()
         } catch (error: Throwable) {
-            terminate(started)
-            child = null
-            logJob?.cancel()
-            logJob = null
+            withContext(NonCancellable) {
+                terminate(started)
+                child = null
+                logJob?.cancelAndJoin()
+                logJob = null
+            }
             if (error is CancellationException) throw error
             throw error
         }
@@ -157,7 +161,6 @@ internal class TorrServerProcess(
     }
 
     private companion object {
-        const val LOG_TAG = "TorrServer"
         const val GRACEFUL_WAIT_MS = 1_500L
         const val DESTROY_WAIT_MS = 500L
         const val FORCE_WAIT_MS = 500L
