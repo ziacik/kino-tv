@@ -3,11 +3,14 @@ package sk.ziacik.androidstreamplayer.desktop
 import java.io.File
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.StandardCopyOption
 import java.util.Properties
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,6 +18,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import sk.ziacik.androidstreamplayer.catalog.MediaType
 import sk.ziacik.androidstreamplayer.catalog.Movie
+import sk.ziacik.androidstreamplayer.catalog.MovieBrowseController
+import sk.ziacik.androidstreamplayer.catalog.MovieSearchController
+import sk.ziacik.androidstreamplayer.catalog.SeriesController
 import sk.ziacik.androidstreamplayer.catalog.TmdbMovieCatalog
 import sk.ziacik.androidstreamplayer.search.BundledSkTorrentCredentialsStore
 import sk.ziacik.androidstreamplayer.search.CompositeTorrentSearchProvider
@@ -31,6 +37,10 @@ import sk.ziacik.androidstreamplayer.torrent.TorrServerClient
 import sk.ziacik.androidstreamplayer.torrent.TorrServerRuntime
 import sk.ziacik.androidstreamplayer.torrent.TorrServerTorrentStreamer
 import sk.ziacik.androidstreamplayer.torrent.TorrentStartupStats
+import sk.ziacik.androidstreamplayer.watch.WatchProgressEntry
+import sk.ziacik.androidstreamplayer.watch.WatchProgressJson
+import sk.ziacik.androidstreamplayer.watch.WatchProgressRepository
+import sk.ziacik.androidstreamplayer.watch.WatchProgressStorage
 
 private fun config(): Properties = Properties().apply {
     val home = System.getProperty("user.home")
@@ -133,9 +143,42 @@ private class DesktopServer : AutoCloseable, TorrServerRuntime {
     }
 }
 
+private class DesktopWatchStorage : WatchProgressStorage {
+    private val file = File(
+        System.getenv("XDG_DATA_HOME") ?: "${System.getProperty("user.home")}/.local/share",
+        "kino-gnome/watch-progress.json",
+    )
+
+    override fun load(): List<WatchProgressEntry> =
+        if (file.isFile) WatchProgressJson.decode(file.readText()) else emptyList()
+
+    override fun save(entries: List<WatchProgressEntry>) {
+        file.parentFile.mkdirs()
+        val tmp = Files.createTempFile(file.parentFile.toPath(), ".watch-", ".tmp")
+        try {
+            Files.writeString(tmp, WatchProgressJson.encode(entries))
+            try {
+                Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(tmp)
+        }
+    }
+}
+
 private class Session(private val scope: CoroutineScope, settings: Properties, private val server: DesktopServer) {
     private val apiKey = settings.setting("TMDB_API_KEY", "tmdbApiKey")
     private val catalog = TmdbMovieCatalog(apiKey)
+    private var browse: MovieBrowseController? = null
+    private val search = MovieSearchController(scope, catalog)
+    private val series = SeriesController(scope, catalog)
+    private val watch = WatchProgressRepository(DesktopWatchStorage())
+    private var active: Pair<Movie, TorrentSearchResult>? = null
+    private var playbackId = 0L
+    private var resumeMs = 0L
+    private var lastRecordedAt = 0L
     private val credentials = BundledSkTorrentCredentialsStore(
         SkTorrentCredentials(
             settings.setting("SKTORRENT_USERNAME", "skTorrentUsername"),
@@ -164,7 +207,7 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
         subtitleSearch = subtitles::search,
         subtitleDownload = subtitles::download,
         onStreamReady = { source ->
-            playerEvents.add(JSONObject().put("stream", source.uri))
+            playerEvents.add(JSONObject().put("stream", source.uri).put("resumeMs", resumeMs))
         },
         onSubtitleSelected = { track ->
             playerEvents.add(JSONObject().put("subtitle", track?.path ?: JSONObject.NULL))
@@ -176,6 +219,7 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
         val subtitleState = state.subtitles
         val reply = JSONObject()
             .put("playback", true)
+            .put("playbackId", playbackId)
             .put("poll", poll)
             .put("status", state.status ?: JSONObject.NULL)
             .put("events", JSONArray(playerEvents.toList()))
@@ -201,8 +245,22 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
         return reply
     }
 
+    private fun recordProgress(request: JSONObject) {
+        val progress = request.optJSONObject("progress") ?: return
+        val (movie, result) = active ?: return
+        if (progress.optLong("id", -1L) != playbackId) return
+        val duration = progress.optLong("durationMs", 0L)
+        val position = progress.optLong("positionMs", -1L)
+        if (duration <= 0L || position < 0L) return
+        val now = System.currentTimeMillis()
+        if (request.optString("command") == "playback_state" && now - lastRecordedAt < 5_000L) return
+        watch.record(movie, result, position, duration)
+        lastRecordedAt = now
+    }
+
     fun close() {
         playback.exit()
+        series.clear()
     }
 
     private fun movieRow(movie: Movie): JSONObject {
@@ -219,17 +277,36 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
     }
 
     suspend fun execute(request: JSONObject): JSONObject {
+        recordProgress(request)
         val key = request.optString("key")
         return when (request.getString("command")) {
             "trending", "search" -> {
                 check(apiKey.isNotBlank()) { "Set TMDB_API_KEY or tmdbApiKey in your local configuration." }
                 val trending = request.getString("command") == "trending"
-                val found = if (trending) catalog.trending() else catalog.search(request.getString("query"))
+                val found = if (trending) {
+                    val controller = browse?.also { it.retry() }
+                        ?: MovieBrowseController(scope, catalog::trending).also { browse = it }
+                    val state = controller.state.first { !it.isLoading }
+                    check(state.errorMessage == null) { state.errorMessage.orEmpty() }
+                    state.trending
+                } else {
+                    val query = request.getString("query")
+                    search.setQuery(query)
+                    search.searchNow()
+                    // Run the queued search coroutine before observing its terminal state.
+                    yield()
+                    val state = search.state.first { !it.isSearching }
+                    check(state.errorMessage == null) { state.errorMessage.orEmpty() }
+                    state.results
+                }
                 page(if (trending) "Trending" else "Search results", found.map(::movieRow))
             }
             "seasons" -> {
                 val show = movies.getValue(key)
-                page(show.title, catalog.seasons(show.tmdbId).map { season ->
+                series.open(show)
+                val state = series.state.first { !it.isLoading }
+                check(state.errorMessage == null) { state.errorMessage.orEmpty() }
+                page(show.title, state.seasons.map { season ->
                     row(season.name, "${season.episodeCount} episodes",
                         action("episodes", key).put("season", season.number))
                 })
@@ -237,25 +314,24 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
             "episodes" -> {
                 val show = movies.getValue(key)
                 val season = request.getInt("season")
-                page("${show.title} · Season $season", catalog.episodes(show.tmdbId, season).map { episode ->
-                    movieRow(Movie(
-                        tmdbId = show.tmdbId,
-                        imdbId = show.imdbId,
-                        title = episode.name,
-                        originalTitle = episode.name,
-                        releaseYear = episode.airYear,
-                        overview = episode.overview,
-                        voteAverage = episode.voteAverage,
-                        posterPath = show.posterPath,
-                        backdropPath = episode.stillPath ?: show.backdropPath,
-                        mediaType = MediaType.EPISODE,
-                        seriesTitle = show.title,
-                        originalSeriesTitle = show.originalTitle,
-                        seasonNumber = episode.seasonNumber,
-                        episodeNumber = episode.number,
-                    ))
+                if (series.state.value.show?.contentKey != show.contentKey) {
+                    series.open(show)
+                    series.state.first { !it.isLoading }
+                }
+                series.selectSeason(season)
+                val state = series.state.first { !it.isLoading }
+                check(state.errorMessage == null) { state.errorMessage.orEmpty() }
+                page("${show.title} · Season $season", state.episodes.map { episode ->
+                    movieRow(series.episodeMovie(episode))
                 })
             }
+            "resume" -> page("Resume", watch.entries.value.map { entry ->
+                val id = (++nextTorrent).toString()
+                torrents[id] = entry.movie to entry.result
+                row(entry.movie.displayTitle,
+                    "${entry.positionMs / 60000} / ${entry.durationMs / 60000} min",
+                    action("play", id).put("resumeMs", entry.positionMs))
+            })
             "sources" -> {
                 val movie = movies.getValue(key)
                 val controller = TorrentSearchController(scope, catalog, provider)
@@ -284,6 +360,10 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
             "play" -> {
                 val (movie, result) = torrents.getValue(key)
                 playerEvents.clear()
+                active = movie to result
+                playbackId += 1
+                resumeMs = request.optLong("resumeMs", 0L)
+                lastRecordedAt = 0L
                 playback.play(movie, result)
                 playbackReply()
             }
@@ -297,6 +377,7 @@ private class Session(private val scope: CoroutineScope, settings: Properties, p
             }
             "stop" -> {
                 playback.exit()
+                active = null
                 playerEvents.clear()
                 playbackReply()
             }

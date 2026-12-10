@@ -10,9 +10,9 @@ kotlin {
         val prefix = "sk/ziacik/androidstreamplayer/"
         kotlin.include(
             prefix + "desktop/**",
-            prefix + "catalog/Movie.kt",
-            prefix + "catalog/MovieCatalog.kt",
-            prefix + "catalog/TmdbMovieCatalog.kt",
+            prefix + "catalog/**",
+            prefix + "watch/WatchProgressRepository.kt",
+            prefix + "watch/WatchProgressJson.kt",
             prefix + "search/**",
             prefix + "playback/**",
             prefix + "subtitle/**",
@@ -27,7 +27,7 @@ kotlin {
     sourceSets.named("test") {
         kotlin.srcDir("../../app/src/test/java")
         val prefix = "sk/ziacik/androidstreamplayer/"
-        kotlin.include(prefix + "playback/**", prefix + "subtitle/**", prefix + "torrent/TorrServerTorrentStreamerTest.kt")
+        kotlin.include(prefix + "catalog/**", prefix + "search/**", prefix + "playback/**", prefix + "subtitle/**", prefix + "watch/**", prefix + "torrent/TorrServerTorrentStreamerTest.kt", prefix + "torrent/TorrServerClientTest.kt", prefix + "torrent/TorrServerStartupPollingTest.kt")
     }
 }
 dependencies {

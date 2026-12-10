@@ -2,7 +2,7 @@
 
 Native GTK4/libadwaita frontend with embedded libmpv via GTK GLArea, adapted from Kanálik.
 The JVM helper compiles the **same Kotlin catalog, torrent providers, release parser,
-search controller, PlaybackController, TorrServerTorrentStreamer, OpenSubtitles provider and TorrServer client** as Android, with no Android SDK required.
+browse/search/series controllers, PlaybackController, TorrServerTorrentStreamer, OpenSubtitles provider, WatchProgressRepository, WatchProgressJson and TorrServer client** as Android, with no Android SDK required.
 The Android APK and release workflow are unchanged.
 
 ## Dependencies
@@ -45,7 +45,6 @@ Run the installer again after pulling changes. Uninstall with
 ## Scope
 
 Trending, movie/series search, seasons, episodes, source selection, release
-metadata and embedded playback are included. Pause and window fullscreen are
-available. This is a desktop integration preview, not a port of Compose TV UI:
-poster grids, seek/OSD, resume, audio-track menu, updates, Android
+metadata and embedded playback are included. Pause, seek buttons, Resume and window fullscreen are available. The watch history uses the shared repository and JSON codec with a desktop file-storage adapter. This is a desktop integration preview, not a port of Compose TV UI:
+poster grids, TV OSD, audio-track menu, updates, Android
 focus and Media3-specific behavior are not implemented or validated by it.

@@ -61,7 +61,10 @@ struct Ui {
     pending_subtitle: RefCell<Option<Option<String>>>,
     subtitle_options: RefCell<Value>,
     updating_subtitles: Cell<bool>,
-    subtitles: gtk::ComboBoxText,
+    subtitles: gtk::DropDown,
+    playback_id: Cell<i64>,
+    resume_ms: Cell<i64>,
+    ignore_poll: Cell<bool>,
     subtitle_status: gtk::Label,
     playback_status: gtk::Label,
     send: mpsc::Sender<Value>,
@@ -74,19 +77,24 @@ struct Ui {
 }
 
 impl Ui {
-    fn request(&self, value: Value) {
+    fn request(&self, mut value: Value) {
         if self.pending.get() {
             return;
         }
-        let value_is_play = value["command"] == "play";
+        let new_playback = value["command"] == "play" || value["command"] == "stop";
+        if new_playback {
+            self.add_progress(&mut value);
+        }
         if self.send.send(value).is_err() {
             self.status.set_text("Backend is unavailable");
             return;
         }
-        if value_is_play {
+        if new_playback {
+            self.ignore_poll.set(true);
             self.playback_active.set(true);
+            self.resume_ms.set(0);
             self.file_loaded.set(false);
-            self.pending_subtitle.borrow_mut().take();
+            *self.pending_subtitle.borrow_mut() = None;
             if let Err(error) = self.player.stop() {
                 self.playback_status.set_text(&error);
             }
@@ -142,6 +150,7 @@ impl Ui {
     }
 
     fn receive_playback(&self, reply: &Value) {
+        self.playback_id.set(reply["playbackId"].as_i64().unwrap_or(0));
         let state = reply["status"].as_str().unwrap_or("");
         if state == "Preparing stream…" {
             let peers = reply["stats"]["peers"].as_i64().unwrap_or(0);
@@ -155,6 +164,7 @@ impl Ui {
             for event in events {
                 if let Some(url) = event["stream"].as_str() {
                     self.file_loaded.set(false);
+                    self.resume_ms.set(event["resumeMs"].as_i64().unwrap_or(0));
                     if let Err(error) = self.player.load(url) {
                         self.playback_status.set_text(&error);
                     }
@@ -172,24 +182,26 @@ impl Ui {
         let subs = &reply["subtitles"];
         self.updating_subtitles.set(true);
         if *self.subtitle_options.borrow() != subs["options"] {
-            self.subtitles.remove_all();
-            self.subtitles.append(Some("off"), "Subtitles off");
+            let labels = gtk::StringList::new(&["Subtitles off"]);
             if let Some(options) = subs["options"].as_array() {
                 for option in options {
-                    if let (Some(id), Some(label)) =
-                        (option["id"].as_str(), option["label"].as_str())
-                    {
-                        self.subtitles.append(Some(id), label);
+                    if let Some(label) = option["label"].as_str() {
+                        labels.append(label);
                     }
                 }
             }
+            self.subtitles.set_model(Some(&labels));
             *self.subtitle_options.borrow_mut() = subs["options"].clone();
         }
         let active = subs["loading"]
             .as_str()
             .or_else(|| subs["selected"].as_str())
             .unwrap_or("off");
-        self.subtitles.set_active_id(Some(active));
+        let index = subs["options"]
+            .as_array()
+            .and_then(|options| options.iter().position(|option| option["id"] == active))
+            .map_or(0, |index| index as u32 + 1);
+        self.subtitles.set_selected(index);
         self.subtitles.set_sensitive(state == "Playing");
         self.updating_subtitles.set(false);
         let message = if subs["searching"] == true {
@@ -205,11 +217,21 @@ impl Ui {
         }
     }
 
+    fn add_progress(&self, value: &mut Value) {
+        if self.file_loaded.get() && self.resume_ms.get() == 0
+            && let Some((position_ms, duration_ms)) = self.player.progress()
+        {
+            value["progress"] = json!({"id": self.playback_id.get(), "positionMs": position_ms, "durationMs": duration_ms});
+        }
+    }
+
     fn poll(&self) {
+        let mut request = json!({"command": "playback_state"});
+        self.add_progress(&mut request);
         if self.playback_active.get()
             && !self.pending.get()
             && !self.poll_pending.get()
-            && self.send.send(json!({"command": "playback_state"})).is_ok()
+            && self.send.send(request).is_ok()
         {
             self.poll_pending.set(true);
         }
@@ -218,9 +240,12 @@ impl Ui {
     fn receive(self: &Rc<Self>, reply: Value) {
         if reply["poll"] == true {
             self.poll_pending.set(false);
-            self.receive_playback(&reply);
+            if !self.ignore_poll.get() {
+                self.receive_playback(&reply);
+            }
             return;
         }
+        self.ignore_poll.set(false);
         self.pending.set(false);
         self.header.set_sensitive(true);
         self.list.set_sensitive(true);
@@ -259,6 +284,8 @@ fn activate(app: &adw::Application) {
     search.set_width_chars(28);
     controls.append(&back);
     controls.append(&trending);
+    let resume = gtk::Button::with_label("Resume");
+    controls.append(&resume);
     controls.append(&search);
     header.set_title_widget(Some(&controls));
     root.append(&header);
@@ -299,9 +326,13 @@ fn activate(app: &adw::Application) {
     let player_controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     player_controls.append(&pause);
     player_controls.append(&fullscreen);
-    let subtitles = gtk::ComboBoxText::new();
-    subtitles.append(Some("off"), "Subtitles off");
-    subtitles.set_active_id(Some("off"));
+    let stop = gtk::Button::with_label("Stop");
+    let rewind = gtk::Button::with_label("−10 s");
+    let forward = gtk::Button::with_label("+30 s");
+    player_controls.append(&stop);
+    player_controls.append(&rewind);
+    player_controls.append(&forward);
+    let subtitles = gtk::DropDown::from_strings(&["Subtitles off"]);
     subtitles.set_sensitive(false);
     player_controls.append(&subtitles);
     video.append(&player_controls);
@@ -336,6 +367,9 @@ fn activate(app: &adw::Application) {
         subtitle_options: RefCell::new(Value::Null),
         updating_subtitles: Cell::new(false),
         subtitles: subtitles.clone(),
+        playback_id: Cell::new(0),
+        resume_ms: Cell::new(0),
+        ignore_poll: Cell::new(false),
         subtitle_status,
         playback_status,
         send,
@@ -362,6 +396,12 @@ fn activate(app: &adw::Application) {
         }
     });
     let weak = Rc::downgrade(&ui);
+    resume.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.request(json!({"command": "resume"}));
+        }
+    });
+    let weak = Rc::downgrade(&ui);
     search.connect_activate(move |entry| {
         if let Some(ui) = weak.upgrade() {
             let query = entry.text().trim().to_string();
@@ -381,14 +421,39 @@ fn activate(app: &adw::Application) {
         }
     });
     let weak = Rc::downgrade(&ui);
-    subtitles.connect_changed(move |combo| {
+    subtitles.connect_selected_notify(move |dropdown| {
         if let Some(ui) = weak.upgrade()
             && !ui.updating_subtitles.get()
-            && let Some(id) = combo.active_id()
         {
-            ui.request(json!({"command": "subtitle", "key": id.as_str()}));
+            let selected = dropdown.selected();
+            let id = if selected == 0 {
+                Some("off".to_string())
+            } else {
+                ui.subtitle_options.borrow()[(selected - 1) as usize]["id"]
+                    .as_str()
+                    .map(str::to_owned)
+            };
+            if let Some(id) = id {
+                ui.request(json!({"command": "subtitle", "key": id}));
+            }
         }
     });
+    let weak = Rc::downgrade(&ui);
+    stop.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.request(json!({"command": "stop"}));
+        }
+    });
+    for (button, seconds) in [(rewind, -10), (forward, 30)] {
+        let weak = Rc::downgrade(&ui);
+        button.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade()
+                && let Err(error) = ui.player.seek_relative(seconds)
+            {
+                ui.playback_status.set_text(&error);
+            }
+        });
+    }
     let weak_window = window.downgrade();
     fullscreen.connect_clicked(move |_| {
         if let Some(window) = weak_window.upgrade() {
@@ -408,7 +473,7 @@ fn activate(app: &adw::Application) {
         glib::Propagation::Proceed
     });
     ui.request(json!({"command": "trending"}));
-    glib::timeout_add_local(Duration::from_millis(100), move || {
+    glib::timeout_add_local(Duration::from_millis(250), move || {
         while let Ok(response) = receive.try_recv() {
             ui.receive(response);
         }
@@ -424,11 +489,22 @@ fn activate(app: &adw::Application) {
                     }
                     ui.playback_status.set_text("Buffering…");
                 }
-                PlaybackEvent::PlaybackRestart => ui.playback_status.set_text(
-                    if ui.player.is_paused() { "Paused" } else { "Playing" },
-                ),
+                PlaybackEvent::PlaybackRestart => {
+                    let resume_ms = ui.resume_ms.replace(0);
+                    if resume_ms > 0
+                        && let Err(error) = ui.player.seek_to(resume_ms)
+                    {
+                        ui.playback_status.set_text(&error);
+                    } else {
+                        ui.playback_status
+                            .set_text(if ui.player.is_paused() { "Paused" } else { "Playing" });
+                    }
+                }
                 PlaybackEvent::Failed { message, .. } => ui.playback_status.set_text(&message),
-                PlaybackEvent::Ended { .. } => ui.playback_status.set_text("Playback ended"),
+                PlaybackEvent::Ended { .. } => {
+                    ui.file_loaded.set(false);
+                    ui.playback_status.set_text("Playback ended");
+                }
                 _ => {}
             }
         }

@@ -135,6 +135,27 @@ impl TvPlayer {
         .map_err(|err| format!("mpv subtitles: {err}"))
     }
 
+    pub fn progress(&self) -> Option<(i64, i64)> {
+        let position = self.engine.get_property::<f64>("time-pos").ok()?;
+        let duration = self.engine.get_property::<f64>("duration").ok()?;
+        if !position.is_finite() || !duration.is_finite() || duration <= 0.0 {
+            return None;
+        }
+        Some(((position.max(0.0) * 1000.0) as i64, (duration * 1000.0) as i64))
+    }
+
+    pub fn seek_relative(&self, seconds: i32) -> Result<(), String> {
+        self.engine
+            .command("seek", &[&seconds.to_string(), "relative"])
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn seek_to(&self, milliseconds: i64) -> Result<(), String> {
+        self.engine
+            .set_property("time-pos", milliseconds as f64 / 1000.0)
+            .map_err(|err| err.to_string())
+    }
+
     pub fn toggle_pause(&self) -> Result<bool, String> {
         let next = !self.engine.is_paused();
         self.engine
