@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
@@ -20,6 +21,13 @@ class Media3PlayerPort(context: Context) : PlayerPort {
 	override fun prepare(source: TorrentSource) {
 		currentSource = source
 		currentSubtitle = null
+		// Reset the previous source's override; only an explicit saved choice can override this default.
+		val playbackPlayer: Player = player
+		playbackPlayer.trackSelectionParameters = playbackPlayer.trackSelectionParameters
+			.buildUpon()
+			.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+			.setPreferredAudioLanguages("sk", "cs")
+			.build()
 		player.setMediaItem(mediaItem(source, null))
 		player.prepare()
 	}
