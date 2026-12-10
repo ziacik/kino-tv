@@ -2,6 +2,7 @@ package sk.ziacik.androidstreamplayer.ui
 
 internal enum class KinoPlayerFocus {
     PROGRESS,
+    AUDIO,
     SUBTITLES,
     SEEK_BACK,
     PLAY_PAUSE,
@@ -45,10 +46,12 @@ internal fun kinoHorizontalAction(
     }
 
     val nextFocus = when (focus) {
+        KinoPlayerFocus.AUDIO -> if (direction > 0) KinoPlayerFocus.SUBTITLES else KinoPlayerFocus.AUDIO
+
         KinoPlayerFocus.SUBTITLES -> if (direction > 0) {
             KinoPlayerFocus.SEEK_BACK
         } else {
-            KinoPlayerFocus.SUBTITLES
+            KinoPlayerFocus.AUDIO
         }
 
         KinoPlayerFocus.SEEK_BACK -> if (direction > 0) {

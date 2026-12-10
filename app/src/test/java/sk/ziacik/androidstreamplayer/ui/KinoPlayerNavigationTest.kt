@@ -60,6 +60,23 @@ class KinoPlayerNavigationTest {
     }
 
     @Test
+    fun audioAndSubtitleControlsAreAdjacentAndLeftEdgeDoesNotWrap() {
+        assertEquals(
+            KinoPlayerAction.MoveFocus(KinoPlayerFocus.AUDIO),
+            kinoHorizontalAction(true, KinoPlayerFocus.SUBTITLES, -1, 0),
+        )
+        assertEquals(
+            KinoPlayerAction.MoveFocus(KinoPlayerFocus.SUBTITLES),
+            kinoHorizontalAction(true, KinoPlayerFocus.AUDIO, 1, 0),
+        )
+        assertEquals(
+            KinoPlayerAction.MoveFocus(KinoPlayerFocus.AUDIO),
+            kinoHorizontalAction(true, KinoPlayerFocus.AUDIO, -1, 0),
+        )
+        assertEquals(KinoPlayerFocus.PROGRESS, kinoVerticalFocus(KinoPlayerFocus.AUDIO, -1))
+    }
+
+    @Test
     fun progressFocusUsesAcceleratingScrubInsteadOfButtonNavigation() {
         assertEquals(
             KinoPlayerAction.ScrubBy(10_000L),

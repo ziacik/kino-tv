@@ -33,6 +33,8 @@ class KinoPlayerOverlayTest {
         composeRule.onNodeWithText("12:34").assertIsDisplayed()
         composeRule.onNodeWithText("1:02:03").assertIsDisplayed()
         composeRule.onNodeWithTag("player-progress").assertIsDisplayed()
+        composeRule.onNodeWithTag("player-audio").assertIsDisplayed()
+        composeRule.onNodeWithTag("player-subtitles").assertIsDisplayed()
         composeRule.onNodeWithTag("player-seek-back").assertIsDisplayed()
         composeRule.onNodeWithTag("player-play-pause").assertIsDisplayed()
         composeRule.onNodeWithTag("player-seek-forward").assertIsDisplayed()
