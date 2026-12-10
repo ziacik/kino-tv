@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.edit
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -341,7 +342,7 @@ fun KinoPlayerScreen(
                                 if (choice != null && choice.supported) {
                                     player.selectAudioChoice(choice)
                                     savedAudioId = choice.id
-                                    audioKey?.let { audioPreferences.edit().putString(it, choice.id).apply() }
+                                    audioKey?.let { audioPreferences.edit { putString(it, choice.id) } }
                                     audioMenuVisible = false
                                     showOverlay()
                                 }
@@ -629,6 +630,7 @@ fun KinoPlayerScreen(
     }
 }
 
+@UnstableApi
 @Composable
 private fun AudioSelectorOverlay(
     tracks: List<AudioTrackChoice>,
