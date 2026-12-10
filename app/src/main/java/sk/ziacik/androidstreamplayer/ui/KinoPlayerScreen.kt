@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +60,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -106,10 +108,37 @@ fun KinoPlayerScreen(
     var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
     var subtitleMenuVisible by remember { mutableStateOf(false) }
     var subtitleMenuIndex by remember { mutableIntStateOf(0) }
+    var audioMenuVisible by remember { mutableStateOf(false) }
+    var audioMenuIndex by remember { mutableIntStateOf(0) }
+    var audioTracks by remember(player) { mutableStateOf(player.currentTracks.audioChoices()) }
+    val context = LocalContext.current
+    val audioPreferences = remember(context) {
+        context.getSharedPreferences("audio_track_choices", android.content.Context.MODE_PRIVATE)
+    }
+    val audioKey = result?.let { audioPreferenceKey(it.id, it.preferredFilePattern, movieTitle) }
+    var savedAudioId by remember(audioKey) {
+        mutableStateOf(audioKey?.let { audioPreferences.getString(it, null) })
+    }
+
+    // Retry when tracks become available or the source is re-prepared (e.g. external subtitles).
+    LaunchedEffect(player, audioTracks.map { it.override }, savedAudioId) {
+        val choice = audioTracks.firstOrNull { it.id == savedAudioId && it.supported }
+        if (choice != null && !choice.selected) player.selectAudioChoice(choice)
+    }
+
+    LaunchedEffect(audioTracks.size) {
+        audioMenuIndex = audioMenuIndex.coerceIn(0, (audioTracks.size - 1).coerceAtLeast(0))
+    }
 
     fun showOverlay() {
         overlayVisible = true
         overlayVersion += 1
+    }
+
+    fun openAudioMenu() {
+        audioMenuIndex = audioTracks.indexOfFirst { it.selected }.coerceAtLeast(0)
+        audioMenuVisible = true
+        showOverlay()
     }
 
     fun showSeekFeedback(deltaMs: Long) {
@@ -171,6 +200,7 @@ fun KinoPlayerScreen(
 
     fun activateFocusedControl() {
         when (focusedFocus) {
+            KinoPlayerFocus.AUDIO -> openAudioMenu()
             KinoPlayerFocus.SUBTITLES -> openSubtitleMenu()
             KinoPlayerFocus.SEEK_BACK -> seek(-SEEK_STEP_MS, showFullOverlay = true)
             KinoPlayerFocus.PLAY_PAUSE -> togglePlayback()
@@ -205,12 +235,14 @@ fun KinoPlayerScreen(
         playbackError,
         focusedFocus,
         subtitleMenuVisible,
+        audioMenuVisible,
     ) {
         if (
             !overlayVisible ||
             !isPlaying ||
             playbackError ||
             subtitleMenuVisible ||
+            audioMenuVisible ||
             focusedFocus == KinoPlayerFocus.PROGRESS
         ) {
             return@LaunchedEffect
@@ -227,6 +259,10 @@ fun KinoPlayerScreen(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                audioTracks = tracks.audioChoices()
+            }
+
             override fun onIsPlayingChanged(value: Boolean) {
                 isPlaying = value
                 if (shouldRevealOverlayForPlaybackState(value, player.playWhenReady)) {
@@ -245,11 +281,17 @@ fun KinoPlayerScreen(
             }
         }
         player.addListener(listener)
+        audioTracks = player.currentTracks.audioChoices()
         onDispose { player.removeListener(listener) }
     }
 
     BackHandler {
         when {
+            audioMenuVisible -> {
+                audioMenuVisible = false
+                showOverlay()
+            }
+
             subtitleMenuVisible -> {
                 subtitleMenuVisible = false
                 showOverlay()
@@ -277,7 +319,40 @@ fun KinoPlayerScreen(
                 val isDown = event.type == KeyEventType.KeyDown
                 val isUp = event.type == KeyEventType.KeyUp
 
-                if (subtitleMenuVisible) {
+                if (audioMenuVisible) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP,
+                        KeyEvent.KEYCODE_DPAD_DOWN,
+                        -> {
+                            if (isUp) {
+                                val delta = if (keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                                audioMenuIndex = (audioMenuIndex + delta)
+                                    .coerceIn(0, (audioTracks.size - 1).coerceAtLeast(0))
+                            }
+                            true
+                        }
+
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER,
+                        -> {
+                            if (isUp) {
+                                val choice = audioTracks.getOrNull(audioMenuIndex)
+                                if (choice != null && choice.supported) {
+                                    player.selectAudioChoice(choice)
+                                    savedAudioId = choice.id
+                                    audioKey?.let { audioPreferences.edit().putString(it, choice.id).apply() }
+                                    audioMenuVisible = false
+                                    showOverlay()
+                                }
+                            }
+                            true
+                        }
+
+                        KeyEvent.KEYCODE_BACK -> false
+                        else -> true
+                    }
+                } else if (subtitleMenuVisible) {
                     when (keyCode) {
                         KeyEvent.KEYCODE_DPAD_UP,
                         KeyEvent.KEYCODE_DPAD_DOWN,
@@ -471,6 +546,14 @@ fun KinoPlayerScreen(
             )
         }
 
+        if (audioMenuVisible) {
+            AudioSelectorOverlay(
+                tracks = audioTracks,
+                highlightedIndex = audioMenuIndex,
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 56.dp),
+            )
+        }
+
         if (subtitleMenuVisible) {
             SubtitleSelectorOverlay(
                 subtitleState = subtitleState,
@@ -540,6 +623,52 @@ fun KinoPlayerScreen(
                     text = "Press Back to return to your results.",
                     color = PlayerMuted,
                     fontSize = 14.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioSelectorOverlay(
+    tracks: List<AudioTrackChoice>,
+    highlightedIndex: Int,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(highlightedIndex, tracks.size) {
+        if (tracks.isNotEmpty()) {
+            listState.animateScrollToItem(highlightedIndex.coerceIn(tracks.indices))
+        }
+    }
+    Column(
+        modifier = modifier
+            .width(520.dp)
+            .background(PlayerNearBlack.copy(alpha = 0.96f), RoundedCornerShape(22.dp))
+            .border(1.dp, PlayerChampagne.copy(alpha = 0.24f), RoundedCornerShape(22.dp))
+            .padding(20.dp)
+            .testTag("player-audio-menu"),
+    ) {
+        Text("Audio", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (tracks.isEmpty()) "No audio tracks available yet" else "Choose an audio track",
+            color = PlayerMuted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.heightIn(max = 360.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+                SubtitleSelectorRow(
+                    title = track.title,
+                    detail = track.detail,
+                    highlighted = index == highlightedIndex,
+                    selected = track.selected,
+                    loading = false,
                 )
             }
         }
@@ -804,6 +933,11 @@ internal fun KinoPlayerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     PlayerControlButton(
+                        text = "Audio",
+                        focused = focusedFocus == KinoPlayerFocus.AUDIO,
+                        modifier = Modifier.testTag("player-audio"),
+                    )
+                    PlayerControlButton(
                         text = "CC",
                         focused = focusedFocus == KinoPlayerFocus.SUBTITLES,
                         modifier = Modifier.testTag("player-subtitles"),
@@ -964,7 +1098,7 @@ private fun PlayerControlButton(
         Text(
             text = text,
             color = content,
-            fontSize = if (emphasized) 20.sp else 14.sp,
+            fontSize = if (emphasized) 20.sp else if (text == "Audio") 10.sp else 14.sp,
             fontWeight = FontWeight.Bold,
         )
     }
