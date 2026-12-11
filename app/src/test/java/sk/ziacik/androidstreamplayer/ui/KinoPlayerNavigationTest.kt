@@ -29,33 +29,24 @@ class KinoPlayerNavigationTest {
     }
 
     @Test
-    fun visibleOverlayHorizontalKeyMovesThroughSubtitleAndPlaybackButtons() {
-        assertEquals(
-            KinoPlayerAction.MoveFocus(KinoPlayerFocus.SEEK_BACK),
-            kinoHorizontalAction(
-                overlayVisible = true,
-                focus = KinoPlayerFocus.PLAY_PAUSE,
-                direction = -1,
-                repeatCount = 0,
-            ),
-        )
+    fun centerKeyRevealsHiddenOverlayWithoutActivatingPlaybackControl() {
+        assertEquals(KinoPlayerCenterAction.SHOW_OVERLAY, kinoCenterAction(false))
+        assertEquals(KinoPlayerCenterAction.ACTIVATE_FOCUSED_CONTROL, kinoCenterAction(true))
+    }
+
+    @Test
+    fun visibleOverlayHorizontalKeyMovesDirectlyBetweenSubtitlesAndPlayback() {
         assertEquals(
             KinoPlayerAction.MoveFocus(KinoPlayerFocus.SUBTITLES),
-            kinoHorizontalAction(
-                overlayVisible = true,
-                focus = KinoPlayerFocus.SEEK_BACK,
-                direction = -1,
-                repeatCount = 0,
-            ),
+            kinoHorizontalAction(true, KinoPlayerFocus.PLAY_PAUSE, -1, 0),
         )
         assertEquals(
-            KinoPlayerAction.MoveFocus(KinoPlayerFocus.SEEK_BACK),
-            kinoHorizontalAction(
-                overlayVisible = true,
-                focus = KinoPlayerFocus.SUBTITLES,
-                direction = 1,
-                repeatCount = 0,
-            ),
+            KinoPlayerAction.MoveFocus(KinoPlayerFocus.PLAY_PAUSE),
+            kinoHorizontalAction(true, KinoPlayerFocus.SUBTITLES, 1, 0),
+        )
+        assertEquals(
+            KinoPlayerAction.MoveFocus(KinoPlayerFocus.PLAY_PAUSE),
+            kinoHorizontalAction(true, KinoPlayerFocus.PLAY_PAUSE, 1, 0),
         )
     }
 
@@ -120,7 +111,7 @@ class KinoPlayerNavigationTest {
     fun upAndDownMoveBetweenControlsAndProgress() {
         assertEquals(
             KinoPlayerFocus.PROGRESS,
-            kinoVerticalFocus(KinoPlayerFocus.SEEK_FORWARD, direction = -1),
+            kinoVerticalFocus(KinoPlayerFocus.PLAY_PAUSE, direction = -1),
         )
         assertEquals(
             KinoPlayerFocus.PLAY_PAUSE,
