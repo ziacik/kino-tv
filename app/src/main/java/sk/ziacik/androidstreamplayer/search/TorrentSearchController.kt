@@ -77,12 +77,12 @@ class TorrentSearchController(
 				)
 			} catch (error: CancellationException) {
 				throw error
-			} catch (_: Throwable) {
+			} catch (error: Throwable) {
 				if (generation != currentGeneration) return@launch
 
 				mutableState.value = TorrentSearchUiState(
 					movie = movie,
-					errorMessage = "Search failed",
+					errorMessage = (error as? SearchProviderException)?.message ?: "Search failed",
 				)
 			}
 		}

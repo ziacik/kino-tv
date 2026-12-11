@@ -106,7 +106,7 @@ fun TorrentResults(
 						color = MaterialTheme.colorScheme.onSurface,
 					)
 					Text(
-						text = "Torrent search failed. The movie is still here, so you can retry without going back.",
+						text = state.errorMessage ?: "Search failed",
 						style = MaterialTheme.typography.bodyMedium,
 						color = MaterialTheme.colorScheme.onSurfaceVariant,
 					)
