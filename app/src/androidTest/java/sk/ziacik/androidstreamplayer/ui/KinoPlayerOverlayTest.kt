@@ -2,6 +2,7 @@ package sk.ziacik.androidstreamplayer.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import org.junit.Rule
@@ -34,10 +35,33 @@ class KinoPlayerOverlayTest {
         composeRule.onNodeWithText("1:02:03").assertIsDisplayed()
         composeRule.onNodeWithTag("player-progress").assertIsDisplayed()
         composeRule.onNodeWithTag("player-audio").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Audio").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Subtitles").assertIsDisplayed()
+        composeRule.onNodeWithText("Audio").assertDoesNotExist()
+        composeRule.onNodeWithText("CC").assertDoesNotExist()
         composeRule.onNodeWithTag("player-subtitles").assertIsDisplayed()
-        composeRule.onNodeWithTag("player-seek-back").assertIsDisplayed()
+        composeRule.onNodeWithTag("player-seek-back").assertDoesNotExist()
         composeRule.onNodeWithTag("player-play-pause").assertIsDisplayed()
-        composeRule.onNodeWithTag("player-seek-forward").assertIsDisplayed()
+        composeRule.onNodeWithTag("player-seek-forward").assertDoesNotExist()
+    }
+
+    @Test
+    fun focusedSubtitleIconShowsReadableLabel() {
+        composeRule.setContent {
+            KinoPlayerOverlay(
+                title = "Alien",
+                badges = emptyList(),
+                positionMs = 0L,
+                durationMs = 3_723_000L,
+                bufferedPositionMs = 0L,
+                isPlaying = true,
+                focusedFocus = KinoPlayerFocus.SUBTITLES,
+                scrubPositionMs = null,
+            )
+        }
+
+        composeRule.onNodeWithText("Subtitles").assertIsDisplayed()
+        composeRule.onNodeWithText("Audio").assertDoesNotExist()
     }
 
     @Test
