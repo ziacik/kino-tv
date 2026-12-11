@@ -110,6 +110,7 @@ fun KinoPlayerScreen(
     var durationMs by remember { mutableStateOf(player.safeDurationMs()) }
     var bufferedPositionMs by remember { mutableLongStateOf(player.bufferedPosition.coerceAtLeast(0L)) }
     var isPlaying by remember { mutableStateOf(player.isPlaying) }
+    var playbackRequested by remember(player) { mutableStateOf(player.playWhenReady) }
     var isBuffering by remember { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
     var playbackError by remember { mutableStateOf(false) }
     var seekFeedback by remember { mutableStateOf<String?>(null) }
@@ -187,6 +188,7 @@ fun KinoPlayerScreen(
 
     fun setPlayback(shouldPlay: Boolean) {
         if (shouldPlay) player.play() else player.pause()
+        playbackRequested = player.playWhenReady
         isPlaying = player.isPlaying
         focusedFocus = KinoPlayerFocus.PLAY_PAUSE
         showOverlay()
@@ -266,6 +268,10 @@ fun KinoPlayerScreen(
         val listener = object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
                 audioTracks = tracks.audioChoices()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playbackRequested = playWhenReady
             }
 
             override fun onIsPlayingChanged(value: Boolean) {
@@ -552,7 +558,7 @@ fun KinoPlayerScreen(
                 positionMs = positionMs,
                 durationMs = durationMs,
                 bufferedPositionMs = bufferedPositionMs,
-                isPlaying = isPlaying,
+                isPlaying = playbackRequested,
                 focusedFocus = focusedFocus,
                 scrubPositionMs = scrubPositionMs,
                 modifier = Modifier.fillMaxSize(),
