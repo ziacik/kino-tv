@@ -21,16 +21,23 @@ data class Movie(
     val originalSeriesTitle: String? = null,
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
+    val sourceKey: String? = null,
 ) {
+    val isDirectSearch: Boolean get() = tmdbId == 0
+
     val contentKey: String
-        get() = when (mediaType) {
+        get() = if (isDirectSearch) "direct:${sourceKey ?: title}" else when (mediaType) {
             MediaType.EPISODE -> "tv:$tmdbId:s${seasonNumber ?: 0}:e${episodeNumber ?: 0}"
             MediaType.SERIES -> "tv:$tmdbId"
             MediaType.MOVIE -> "movie:$tmdbId"
         }
 
     val resumeKey: Int
-        get() = if (mediaType == MediaType.EPISODE) contentKey.hashCode() else tmdbId
+        get() = when {
+            isDirectSearch -> contentKey.hashCode() or Int.MIN_VALUE
+            mediaType == MediaType.EPISODE -> contentKey.hashCode()
+            else -> tmdbId
+        }
 
     val browseKey: Int
         get() = when (mediaType) {
@@ -38,6 +45,19 @@ data class Movie(
             MediaType.SERIES -> -tmdbId
             MediaType.EPISODE -> resumeKey
         }
+
+    companion object {
+        fun directSearch(query: String): Movie = Movie(
+            tmdbId = 0,
+            title = query.trim(),
+            originalTitle = query.trim(),
+            releaseYear = null,
+            overview = null,
+            voteAverage = null,
+            posterPath = null,
+            backdropPath = null,
+        )
+    }
 
     val displayTitle: String
         get() = if (mediaType == MediaType.EPISODE) {

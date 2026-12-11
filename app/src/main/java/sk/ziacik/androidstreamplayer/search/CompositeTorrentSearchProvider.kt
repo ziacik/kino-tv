@@ -10,20 +10,29 @@ internal class CompositeTorrentSearchProvider(
 ) : TorrentSearchProvider {
 	override suspend fun search(movie: MovieTorrentSearchRequest): List<TorrentSearchResult> =
 		supervisorScope {
-			val results = providers
+			val outcomes = providers
 				.map { provider ->
 					async {
 						try {
-							provider.search(movie)
+							Result.success(provider.search(movie))
 						} catch (error: CancellationException) {
 							throw error
-						} catch (_: Exception) {
-							emptyList()
+						} catch (error: Exception) {
+							val message = if (error is SearchProviderException) {
+								error.message ?: "Source search failed."
+							} else {
+								"${provider.javaClass.simpleName.ifBlank { "Source" }}: search failed (${error.javaClass.simpleName})."
+							}
+							Result.failure(SearchProviderException(message))
 						}
 					}
 				}
 				.awaitAll()
-				.flatten()
+			val results = outcomes.flatMap { it.getOrDefault(emptyList()) }
+			val failures = outcomes.mapNotNull { it.exceptionOrNull()?.message }
+			if (results.isEmpty() && failures.isNotEmpty()) {
+				throw SearchProviderException(failures.joinToString("\n"))
+			}
 
 			val merged = linkedMapOf<String, TorrentSearchResult>()
 			results.forEach { result ->

@@ -22,6 +22,11 @@ class TorrentSearchController(
 	private var searchJob: Job? = null
 	private var generation = 0L
 
+	/** Re-entering the same detail must not restart a completed or active search. */
+	fun ensureOpen(movie: Movie) {
+		if (state.value.movie?.contentKey != movie.contentKey) open(movie)
+	}
+
 	fun open(movie: Movie) {
 		searchJob?.cancel()
 		generation += 1
@@ -33,12 +38,20 @@ class TorrentSearchController(
 		)
 
 		searchJob = scope.launch {
-			val imdbId = try {
+			val imdbId = if (movie.isDirectSearch) null else try {
 				catalog.externalIds(movie).imdbId ?: movie.imdbId
 			} catch (error: CancellationException) {
 				throw error
 			} catch (_: Throwable) {
 				movie.imdbId
+			}
+ 
+			val localizedTitles = if (movie.isDirectSearch) emptyList() else try {
+				catalog.localizedTitles(movie)
+			} catch (error: CancellationException) {
+				throw error
+			} catch (_: Exception) {
+				emptyList()
 			}
 
 			val request = MovieTorrentSearchRequest(
@@ -52,6 +65,7 @@ class TorrentSearchController(
 				originalSeriesTitle = movie.originalSeriesTitle,
 				seasonNumber = movie.seasonNumber,
 				episodeNumber = movie.episodeNumber,
+				localizedTitles = localizedTitles,
 			)
 
 			try {
@@ -68,12 +82,12 @@ class TorrentSearchController(
 				)
 			} catch (error: CancellationException) {
 				throw error
-			} catch (_: Throwable) {
+			} catch (error: Throwable) {
 				if (generation != currentGeneration) return@launch
 
 				mutableState.value = TorrentSearchUiState(
 					movie = movie,
-					errorMessage = "Search failed",
+					errorMessage = (error as? SearchProviderException)?.message ?: "Search failed",
 				)
 			}
 		}

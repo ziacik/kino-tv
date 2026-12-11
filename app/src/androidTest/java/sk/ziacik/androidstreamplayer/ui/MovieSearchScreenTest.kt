@@ -189,6 +189,21 @@ class MovieSearchScreenTest {
 		composeRule.onNodeWithText("Retry").assertIsDisplayed()
 	}
 
+	@Test
+	fun directSearchIsAvailableWithoutCatalogResults() {
+		var selected: Movie? = null
+		val controller = MovieSearchController(scope, FakeCatalog(), debounceMs = 0)
+		composeRule.setContent {
+			MovieSearchScreen(controller = controller, onMovieSelected = { selected = it })
+		}
+		composeRule.onNodeWithTag("movie-search-input").performTextInput("Piaty element")
+		composeRule.onNodeWithTag("movie-search-direct").assertIsDisplayed().performClick()
+		composeRule.runOnIdle {
+			assertEquals(true, selected?.isDirectSearch)
+			assertEquals("Piaty element", selected?.title)
+		}
+	}
+
 	private fun watchProgressEntry() = WatchProgressEntry(
 		movie = matrix(),
 		result = TorrentSearchResult(

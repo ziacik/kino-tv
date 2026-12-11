@@ -22,9 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,27 +54,28 @@ fun MovieDetailScreen(
 ) {
     val torrentState by torrentController.state.collectAsState()
     val seriesState by seriesController.state.collectAsState()
-    var selectedEpisode by remember(movie.contentKey) { mutableStateOf<Movie?>(null) }
-
-    LaunchedEffect(movie.contentKey) {
-        selectedEpisode = null
-        torrentController.clear()
-        if (movie.mediaType == MediaType.SERIES) {
-            seriesController.open(movie)
-        } else {
-            seriesController.clear()
-            torrentController.open(movie)
-        }
+    val selectedEpisode = torrentState.movie?.takeIf {
+        movie.mediaType == MediaType.SERIES &&
+            it.mediaType == MediaType.EPISODE && it.tmdbId == movie.tmdbId
     }
 
-    LaunchedEffect(selectedEpisode?.contentKey) {
-        selectedEpisode?.let(torrentController::open)
+    // The detail leaves composition while playing. Controllers outlive the player
+    // and keep the current selection and results until the detail is actually closed.
+    LaunchedEffect(movie.contentKey) {
+        if (movie.mediaType == MediaType.SERIES) {
+            if (seriesController.state.value.show?.contentKey != movie.contentKey) {
+                torrentController.clear()
+                seriesController.open(movie)
+            }
+        } else {
+            seriesController.clear()
+            torrentController.ensureOpen(movie)
+        }
     }
 
     BackHandler {
         if (selectedEpisode != null) {
             torrentController.clear()
-            selectedEpisode = null
         } else {
             seriesController.clear()
             onBack()
@@ -170,7 +168,7 @@ fun MovieDetailScreen(
                             state = seriesState,
                             onSeasonSelected = seriesController::selectSeason,
                             onEpisodeSelected = { episode ->
-                                selectedEpisode = seriesController.episodeMovie(episode)
+                                torrentController.open(seriesController.episodeMovie(episode))
                             },
                             onRetry = seriesController::retry,
                             modifier = Modifier
@@ -191,7 +189,6 @@ fun MovieDetailScreen(
                                 TextButton(
                                     onClick = {
                                         torrentController.clear()
-                                        selectedEpisode = null
                                     },
                                     modifier = Modifier.testTag("back-to-episodes"),
                                 ) {
@@ -204,7 +201,16 @@ fun MovieDetailScreen(
                                 startingResultId = playbackState.startingResultId,
                                 startupErrorMessage = playbackState.startupErrorMessage,
                                 startupStats = playbackState.startupStats,
-                                onPlay = { result -> onPlay(playbackItem, result) },
+                                onPlay = { result ->
+                                    val item = if (playbackItem.isDirectSearch) {
+                                        playbackItem.copy(
+                                            title = result.title,
+                                            originalTitle = result.title,
+                                            sourceKey = result.id,
+                                        )
+                                    } else playbackItem
+                                    onPlay(item, result)
+                                },
                                 onRetry = torrentController::retry,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -228,10 +234,12 @@ private fun MovieIdentity(
         horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        MovieDetailPoster(
-            movie = movie,
-            modifier = Modifier.width(156.dp),
-        )
+        if (!movie.isDirectSearch) {
+            MovieDetailPoster(
+                movie = movie,
+                modifier = Modifier.width(156.dp),
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -247,6 +255,14 @@ private fun MovieIdentity(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+
+            if (movie.isDirectSearch) {
+                Text(
+                    text = "Direct source search · No catalog match required",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 movie.releaseYear?.let { year ->

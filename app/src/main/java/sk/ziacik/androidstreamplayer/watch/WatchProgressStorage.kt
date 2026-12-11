@@ -84,6 +84,7 @@ internal object WatchProgressJson {
 		.putNullable("originalSeriesTitle", movie.originalSeriesTitle)
 		.putNullable("seasonNumber", movie.seasonNumber)
 		.putNullable("episodeNumber", movie.episodeNumber)
+		.putNullable("sourceKey", movie.sourceKey)
 
 	private fun decodeMovie(value: JSONObject) = Movie(
 		tmdbId = value.getInt("tmdbId"),
@@ -102,6 +103,7 @@ internal object WatchProgressJson {
 		originalSeriesTitle = value.nullableString("originalSeriesTitle"),
 		seasonNumber = value.nullableInt("seasonNumber"),
 		episodeNumber = value.nullableInt("episodeNumber"),
+		sourceKey = value.nullableString("sourceKey"),
 	)
 
 	private fun encodeResult(result: TorrentSearchResult) = JSONObject()

@@ -40,8 +40,12 @@ class OpenSubtitlesSubtitleProvider internal constructor(
 		val url = "$API_BASE_URL/subtitles".toHttpUrl()
 			.newBuilder()
 			.addQueryParameter("languages", LANGUAGES)
-			.addQueryParameter("tmdb_id", movie.tmdbId.toString())
 			.apply {
+				if (movie.isDirectSearch) {
+					if (movieHash == null) addQueryParameter("query", movie.title)
+				} else {
+					addQueryParameter("tmdb_id", movie.tmdbId.toString())
+				}
 				if (movie.mediaType == MediaType.EPISODE) {
 					movie.seasonNumber?.let { addQueryParameter("season_number", it.toString()) }
 					movie.episodeNumber?.let { addQueryParameter("episode_number", it.toString()) }

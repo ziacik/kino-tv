@@ -29,6 +29,8 @@ interface MovieCatalog {
 
     suspend fun externalIds(movie: Movie): MovieExternalIds = externalIds(movie.tmdbId)
 
+    suspend fun localizedTitles(movie: Movie): List<String> = emptyList()
+
     suspend fun seasons(tmdbId: Int): List<SeriesSeason> = emptyList()
 
     suspend fun episodes(tmdbId: Int, seasonNumber: Int): List<SeriesEpisode> = emptyList()

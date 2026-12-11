@@ -50,6 +50,18 @@ class CompositeTorrentSearchProviderTest {
 		assertEquals(listOf(strong), provider.search(movieRequest()))
 	}
 
+	@Test
+	fun `empty results do not hide a provider failure`() = runTest {
+		val provider = CompositeTorrentSearchProvider(
+			listOf(
+				TorrentSearchProvider { emptyList() },
+				TorrentSearchProvider { throw SearchProviderException("SKTorrent credentials are missing.") },
+			),
+		)
+		val error = runCatching { provider.search(movieRequest()) }.exceptionOrNull()
+		assertEquals("SKTorrent credentials are missing.", error?.message)
+	}
+
 	private fun movieRequest() = MovieTorrentSearchRequest(
 		tmdbId = 1,
 		imdbId = null,

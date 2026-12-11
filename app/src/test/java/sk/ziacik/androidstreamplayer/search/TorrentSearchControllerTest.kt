@@ -100,6 +100,52 @@ class TorrentSearchControllerTest {
 		assertEquals(listOf(result("release")), controller.state.value.results)
 	}
 
+	@Test
+	fun `direct search bypasses catalog metadata`() = runTest {
+		val provider = RecordingMovieProvider()
+		val catalog = object : MovieCatalog {
+			override suspend fun search(query: String): List<Movie> = error("Unexpected catalog search")
+			override suspend fun externalIds(tmdbId: Int): MovieExternalIds = error("Unexpected catalog lookup")
+			override suspend fun localizedTitles(movie: Movie): List<String> = error("Unexpected localized title lookup")
+		}
+		val controller = TorrentSearchController(this, catalog, provider)
+		controller.open(Movie.directSearch(" Piaty element "))
+		advanceUntilIdle()
+		val request = provider.requests.single()
+		assertEquals(0, request.tmdbId)
+		assertNull(request.imdbId)
+		assertEquals(listOf("Piaty element"), fallbackQueries(request))
+	}
+
+	@Test
+	fun `localized aliases are included without duplicate queries`() {
+		val request = MovieTorrentSearchRequest(603, null, "The Matrix", "The Matrix", 1999)
+		assertEquals(
+			listOf("The Matrix 1999", "The Matrix", "Matrix", "Matrica"),
+			fallbackQueries(request, listOf("Matrix", "Matrica", "matrix")),
+		)
+	}
+
+	@Test
+	fun `reentering detail retains results until explicitly cleared`() = runTest {
+		val provider = RecordingMovieProvider(results = listOf(result("first")))
+		val controller = TorrentSearchController(this, FakeCatalog(), provider)
+		val movie = Movie.directSearch("Film")
+		controller.ensureOpen(movie)
+		advanceUntilIdle()
+		provider.error = java.net.ProtocolException("transient")
+		controller.ensureOpen(movie)
+		advanceUntilIdle()
+		assertEquals(1, provider.requests.size)
+		assertEquals(listOf(result("first")), controller.state.value.results)
+
+		controller.clear()
+		controller.ensureOpen(movie)
+		advanceUntilIdle()
+		assertEquals(2, provider.requests.size)
+		assertEquals("Search failed", controller.state.value.errorMessage)
+	}
+
 	private fun matrix() = movie(603, "The Matrix", 1999)
 
 	private fun movie(

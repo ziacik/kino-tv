@@ -1,6 +1,5 @@
 package sk.ziacik.androidstreamplayer.search
 
-import java.io.IOException
 import java.net.URLEncoder
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
@@ -13,11 +12,11 @@ internal class SkTorrentSearchProvider(
     private var authenticatedCredentialFingerprint: Int? = null
 
     override suspend fun search(movie: MovieTorrentSearchRequest): List<TorrentSearchResult> {
-        val credentials = credentialsStore.load()?.takeIf { it.isComplete } ?: return emptyList()
+        val credentials = credentialsStore.load()?.takeIf { it.isComplete } ?: throw SearchProviderException("SKTorrent credentials are missing from this build.")
         ensureAuthenticated(credentials)
 
         val merged = linkedMapOf<String, TorrentSearchResult>()
-        fallbackQueries(movie).forEach { query ->
+        fallbackQueries(movie, movie.localizedTitles).forEach { query ->
             searchQuery(query, movie.mediaType)
                 .filter { result -> result.matchesEpisodeRequest(movie) }
                 .forEach { result ->
@@ -48,13 +47,13 @@ internal class SkTorrentSearchProvider(
             ),
         )
         if (!response.isSuccessful) {
-            throw IOException("SkTorrent login failed with HTTP ${response.code}")
+            throw SearchProviderException("SKTorrent login failed (HTTP ${response.code}).")
         }
 
         val verification = session.get(INDEX_URL.toHttpUrl())
         if (!verification.isSuccessful || !isAuthenticatedPage(verification.body)) {
             authenticatedCredentialFingerprint = null
-            throw IOException("SkTorrent login failed")
+            throw SearchProviderException("SKTorrent login could not be verified.")
         }
 
         authenticatedCredentialFingerprint = fingerprint
@@ -81,11 +80,11 @@ internal class SkTorrentSearchProvider(
 
         val response = session.get(url)
         if (!response.isSuccessful) {
-            throw IOException("SkTorrent search failed with HTTP ${response.code}")
+            throw SearchProviderException("SKTorrent search failed (HTTP ${response.code}).")
         }
         if (!isAuthenticatedSearchPage(response.body)) {
             authenticatedCredentialFingerprint = null
-            throw IOException("SkTorrent session expired")
+            throw SearchProviderException("SKTorrent search session could not be verified.")
         }
 
         val document = Jsoup.parse(response.body, SEARCH_URL)

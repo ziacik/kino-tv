@@ -175,6 +175,16 @@ class SkTorrentSearchProviderTest {
         assertTrue(!categories.contains("1;"))
     }
 
+    @Test
+    fun `missing credentials are distinguishable from no search results`() = runTest {
+        val provider = SkTorrentSearchProvider(
+            credentialsStore = BundledSkTorrentCredentialsStore(SkTorrentCredentials("", "")),
+        )
+        val error = runCatching { provider.search(movieRequest("Film")) }.exceptionOrNull()
+        assertTrue(error is SearchProviderException)
+        assertEquals("SKTorrent credentials are missing from this build.", error?.message)
+    }
+
     private fun movieRequest(title: String) = MovieTorrentSearchRequest(
         tmdbId = 0,
         imdbId = null,

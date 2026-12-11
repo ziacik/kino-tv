@@ -134,6 +134,19 @@ class TmdbMovieCatalogTest {
         assertNull(movie.backdropPath)
     }
 
+    @Test
+    fun `localized titles include only Slovak and Czech translations and aliases`() = runTest {
+        val transport = QueueTmdbTransport(
+            TmdbHttpResponse(200, """{"translations":[{"iso_639_1":"sk","data":{"title":"Piaty element"}},{"iso_639_1":"cs","data":{"title":"Pátý element"}},{"iso_639_1":"fr","data":{"title":"Le Cinquième Élément"}}]}"""),
+            TmdbHttpResponse(200, """{"titles":[{"iso_3166_1":"SK","title":"Piaty element"},{"iso_3166_1":"CZ","title":"Pátý element"},{"iso_3166_1":"US","title":"The Fifth Element"}]}"""),
+        )
+        val catalog = TmdbMovieCatalog(apiKey = "test-key", transport = transport)
+        val movie = Movie(18, title = "The Fifth Element", originalTitle = "The Fifth Element",
+            releaseYear = 1997, overview = null, voteAverage = null, posterPath = null, backdropPath = null)
+        assertEquals(listOf("Piaty element", "Pátý element"), catalog.localizedTitles(movie))
+        assertEquals(listOf("/3/movie/18/translations", "/3/movie/18/alternative_titles"), transport.requests.map { it.url.encodedPath })
+    }
+
     private class RecordingTmdbTransport(
         private val response: TmdbHttpResponse,
     ) : TmdbHttpTransport {
