@@ -4,10 +4,16 @@ internal enum class KinoPlayerFocus {
     PROGRESS,
     AUDIO,
     SUBTITLES,
-    SEEK_BACK,
     PLAY_PAUSE,
-    SEEK_FORWARD,
 }
+
+internal enum class KinoPlayerCenterAction {
+    SHOW_OVERLAY,
+    ACTIVATE_FOCUSED_CONTROL,
+}
+
+internal fun kinoCenterAction(overlayVisible: Boolean): KinoPlayerCenterAction =
+    if (overlayVisible) KinoPlayerCenterAction.ACTIVATE_FOCUSED_CONTROL else KinoPlayerCenterAction.SHOW_OVERLAY
 
 internal sealed interface KinoPlayerAction {
     data class SeekBy(
@@ -47,31 +53,8 @@ internal fun kinoHorizontalAction(
 
     val nextFocus = when (focus) {
         KinoPlayerFocus.AUDIO -> if (direction > 0) KinoPlayerFocus.SUBTITLES else KinoPlayerFocus.AUDIO
-
-        KinoPlayerFocus.SUBTITLES -> if (direction > 0) {
-            KinoPlayerFocus.SEEK_BACK
-        } else {
-            KinoPlayerFocus.AUDIO
-        }
-
-        KinoPlayerFocus.SEEK_BACK -> if (direction > 0) {
-            KinoPlayerFocus.PLAY_PAUSE
-        } else {
-            KinoPlayerFocus.SUBTITLES
-        }
-
-        KinoPlayerFocus.PLAY_PAUSE -> if (direction > 0) {
-            KinoPlayerFocus.SEEK_FORWARD
-        } else {
-            KinoPlayerFocus.SEEK_BACK
-        }
-
-        KinoPlayerFocus.SEEK_FORWARD -> if (direction < 0) {
-            KinoPlayerFocus.PLAY_PAUSE
-        } else {
-            KinoPlayerFocus.SEEK_FORWARD
-        }
-
+        KinoPlayerFocus.SUBTITLES -> if (direction > 0) KinoPlayerFocus.PLAY_PAUSE else KinoPlayerFocus.AUDIO
+        KinoPlayerFocus.PLAY_PAUSE -> if (direction < 0) KinoPlayerFocus.SUBTITLES else KinoPlayerFocus.PLAY_PAUSE
         KinoPlayerFocus.PROGRESS -> KinoPlayerFocus.PROGRESS
     }
 
