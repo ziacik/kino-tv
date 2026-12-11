@@ -2,6 +2,7 @@ package sk.ziacik.androidstreamplayer.ui
 
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,14 +45,21 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -177,16 +185,14 @@ fun KinoPlayerScreen(
         showOverlay()
     }
 
-    fun togglePlayback() {
-        if (player.isPlaying) {
-            player.pause()
-        } else {
-            player.play()
-        }
+    fun setPlayback(shouldPlay: Boolean) {
+        if (shouldPlay) player.play() else player.pause()
         isPlaying = player.isPlaying
         focusedFocus = KinoPlayerFocus.PLAY_PAUSE
         showOverlay()
     }
+
+    fun togglePlayback() = setPlayback(!player.playWhenReady)
 
     fun openSubtitleMenu() {
         val selectedIndex = subtitleState.selectedId
@@ -203,9 +209,7 @@ fun KinoPlayerScreen(
         when (focusedFocus) {
             KinoPlayerFocus.AUDIO -> openAudioMenu()
             KinoPlayerFocus.SUBTITLES -> openSubtitleMenu()
-            KinoPlayerFocus.SEEK_BACK -> seek(-SEEK_STEP_MS, showFullOverlay = true)
             KinoPlayerFocus.PLAY_PAUSE -> togglePlayback()
-            KinoPlayerFocus.SEEK_FORWARD -> seek(SEEK_STEP_MS, showFullOverlay = true)
             KinoPlayerFocus.PROGRESS -> commitScrub()
         }
     }
@@ -489,10 +493,12 @@ fun KinoPlayerScreen(
                         KeyEvent.KEYCODE_NUMPAD_ENTER,
                         -> {
                             if (isUp) {
-                                if (!overlayVisible) {
-                                    togglePlayback()
-                                } else {
-                                    activateFocusedControl()
+                                when (kinoCenterAction(overlayVisible)) {
+                                    KinoPlayerCenterAction.SHOW_OVERLAY -> {
+                                        focusedFocus = KinoPlayerFocus.PLAY_PAUSE
+                                        showOverlay()
+                                    }
+                                    KinoPlayerCenterAction.ACTIVATE_FOCUSED_CONTROL -> activateFocusedControl()
                                 }
                             }
                             true
@@ -502,7 +508,13 @@ fun KinoPlayerScreen(
                         KeyEvent.KEYCODE_MEDIA_PLAY,
                         KeyEvent.KEYCODE_MEDIA_PAUSE,
                         -> {
-                            if (isUp) togglePlayback()
+                            if (isUp) {
+                                when (keyCode) {
+                                    KeyEvent.KEYCODE_MEDIA_PLAY -> setPlayback(true)
+                                    KeyEvent.KEYCODE_MEDIA_PAUSE -> setPlayback(false)
+                                    else -> togglePlayback()
+                                }
+                            }
                             true
                         }
 
@@ -935,31 +947,28 @@ internal fun KinoPlayerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     PlayerControlButton(
-                        text = "Audio",
+                        label = "Audio",
                         focused = focusedFocus == KinoPlayerFocus.AUDIO,
                         modifier = Modifier.testTag("player-audio"),
-                    )
+                    ) { color -> PlayerAudioIcon(color) }
                     PlayerControlButton(
-                        text = "CC",
+                        label = "Subtitles",
                         focused = focusedFocus == KinoPlayerFocus.SUBTITLES,
                         modifier = Modifier.testTag("player-subtitles"),
-                    )
+                    ) { color -> PlayerSubtitlesIcon(color) }
                     PlayerControlButton(
-                        text = "−10",
-                        focused = focusedFocus == KinoPlayerFocus.SEEK_BACK,
-                        modifier = Modifier.testTag("player-seek-back"),
-                    )
-                    PlayerControlButton(
-                        text = if (isPlaying) "Ⅱ" else "▶",
+                        label = if (isPlaying) "Pause" else "Play",
                         focused = focusedFocus == KinoPlayerFocus.PLAY_PAUSE,
                         emphasized = true,
                         modifier = Modifier.testTag("player-play-pause"),
-                    )
-                    PlayerControlButton(
-                        text = "+10",
-                        focused = focusedFocus == KinoPlayerFocus.SEEK_FORWARD,
-                        modifier = Modifier.testTag("player-seek-forward"),
-                    )
+                    ) { color ->
+                        Text(
+                            text = if (isPlaying) "Ⅱ" else "▶",
+                            color = color,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }
@@ -1069,40 +1078,95 @@ private fun PlayerTimeline(
 }
 
 @Composable
+private fun PlayerAudioIcon(color: Color) {
+    Canvas(Modifier.size(24.dp)) {
+        val heights = listOf(0.25f, 0.62f, 0.90f, 0.62f, 0.25f)
+        heights.forEachIndexed { index, height ->
+            val x = size.width * (0.12f + index * 0.19f)
+            drawLine(
+                color = color,
+                start = Offset(x, size.height * (1f - height) / 2f),
+                end = Offset(x, size.height * (1f + height) / 2f),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerSubtitlesIcon(color: Color) {
+    Canvas(Modifier.size(24.dp)) {
+        val stroke = 1.8.dp.toPx()
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(stroke, size.height * 0.17f),
+            size = Size(size.width - 2 * stroke, size.height * 0.66f),
+            cornerRadius = CornerRadius(2.dp.toPx()),
+            style = Stroke(stroke),
+        )
+        listOf(
+            Triple(0.24f, 0.53f, 0.49f),
+            Triple(0.64f, 0.76f, 0.49f),
+            Triple(0.24f, 0.39f, 0.66f),
+            Triple(0.50f, 0.76f, 0.66f),
+        ).forEach { (start, end, y) ->
+            drawLine(
+                color = color,
+                start = Offset(size.width * start, size.height * y),
+                end = Offset(size.width * end, size.height * y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlayerControlButton(
-    text: String,
+    label: String,
     focused: Boolean,
     modifier: Modifier = Modifier,
     emphasized: Boolean = false,
+    icon: @Composable (Color) -> Unit,
 ) {
     val size = if (emphasized) 52.dp else 44.dp
     val shape = CircleShape
-    val background = if (focused) {
-        PlayerChampagne
-    } else {
-        PlayerNearBlack.copy(alpha = 0.82f)
-    }
+    val background = if (focused) PlayerChampagne else PlayerNearBlack.copy(alpha = 0.82f)
     val content = if (focused) PlayerNearBlack else Color.White
 
-    Box(
-        modifier = modifier
-            .scale(if (focused) 1.09f else 1f)
-            .then(if (focused) Modifier.shadow(9.dp, shape) else Modifier)
-            .size(size)
-            .background(background, shape)
-            .border(
-                1.dp,
-                if (focused) PlayerChampagneSoft else Color.White.copy(alpha = 0.14f),
-                shape,
-            ),
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = modifier.width(72.dp).semantics { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = text,
-            color = content,
-            fontSize = if (emphasized) 20.sp else if (text == "Audio") 10.sp else 14.sp,
-            fontWeight = FontWeight.Bold,
-        )
+        Box(Modifier.height(58.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .scale(if (focused) 1.09f else 1f)
+                    .then(if (focused) Modifier.shadow(9.dp, shape) else Modifier)
+                    .size(size)
+                    .background(background, shape)
+                    .border(
+                        1.dp,
+                        if (focused) PlayerChampagneSoft else Color.White.copy(alpha = 0.14f),
+                        shape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                icon(content)
+            }
+        }
+        Box(Modifier.height(18.dp), contentAlignment = Alignment.Center) {
+            if (focused && !emphasized) {
+                Text(
+                    text = label,
+                    color = PlayerChampagneSoft,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
