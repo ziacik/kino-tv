@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,7 +86,8 @@ fun MovieSearchScreen(
 	onRemoveResumeWatching: (Int) -> Unit = {},
 	startingResumeMovieId: Int? = null,
 ) {
-	val state by controller.state.collectAsState()
+	// Capture one immutable snapshot; lazy item composition can run after the screen recomposes.
+	val state = controller.state.collectAsState().value
 	val searchRequester = remember { FocusRequester() }
 	val directRequester = remember { FocusRequester() }
 	val canSearchDirectly = state.query.trim().length >= 2
@@ -95,12 +97,17 @@ fun MovieSearchScreen(
 	val posterRequesters = remember(movieIds) {
 		movieIds.associateWith { FocusRequester() }
 	}
+	// Keep the movie and its requester together in the same lazy-grid item.
+	// Never look up a lazy item in a map belonging to a different result snapshot.
+	val posterItems = remember(state.results, posterRequesters) {
+		state.results.map { movie -> movie to posterRequesters.getValue(movie.browseKey) }
+	}
 	val resumeIds = resumeWatching.map { it.movie.resumeKey }
 	val resumeRequesters = remember(resumeIds) {
 		resumeIds.associateWith { FocusRequester() }
 	}
 	val firstResumeRequester = resumeWatching.firstOrNull()?.let { resumeRequesters[it.movie.resumeKey] }
-	val firstPosterRequester = state.results.firstOrNull()?.let { posterRequesters[it.browseKey] }
+	val firstPosterRequester = posterItems.firstOrNull()?.second
 	var initialFocusHandled by remember { mutableStateOf(false) }
 	var resumeActionEntry by remember { mutableStateOf<WatchProgressEntry?>(null) }
 
@@ -111,24 +118,30 @@ fun MovieSearchScreen(
 		onCancelResumeWatching()
 	}
 
-	LaunchedEffect(state.results, state.focusedMovieId) {
+	LaunchedEffect(posterItems, state.focusedMovieId, canSearchDirectly, state.isSearching) {
 		if (initialFocusHandled) return@LaunchedEffect
 
 		val rememberedMovieId = state.focusedMovieId
-		if (rememberedMovieId == 0 && canSearchDirectly) {
-			directRequester.requestFocus()
-			initialFocusHandled = true
-		} else if (rememberedMovieId != null) {
-			val index = state.results.indexOfFirst { it.browseKey == rememberedMovieId }
-			if (index >= 0) {
-				gridState.scrollToItem(index)
-				posterRequesters[rememberedMovieId]?.requestFocus()
-				initialFocusHandled = true
-			}
-		} else {
-			searchRequester.requestFocus()
-			initialFocusHandled = true
+		val index = posterItems.indexOfFirst { it.first.browseKey == rememberedMovieId }
+		if (index < 0 && rememberedMovieId != null && rememberedMovieId != 0 && state.isSearching) {
+			return@LaunchedEffect
 		}
+		val destination = when {
+			rememberedMovieId == 0 && canSearchDirectly -> directRequester
+			index >= 0 -> {
+				gridState.scrollToItem(index)
+				posterItems[index].second
+			}
+			else -> searchRequester
+		}
+		withFrameNanos { }
+		// A lazy target can be detached while results are being replaced.
+		val restored = try {
+			destination.requestFocus()
+		} catch (_: IllegalStateException) {
+			false
+		}
+		initialFocusHandled = restored || searchRequester.requestFocus()
 	}
 
 	Surface(
@@ -241,10 +254,9 @@ fun MovieSearchScreen(
 							verticalArrangement = Arrangement.spacedBy(20.dp),
 						) {
 							itemsIndexed(
-								items = state.results,
-								key = { _, movie -> movie.browseKey },
-							) { index, movie ->
-								val requester = posterRequesters.getValue(movie.browseKey)
+								items = posterItems,
+								key = { _, item -> item.first.browseKey },
+							) { index, (movie, requester) ->
 								MoviePosterCard(
 									movie = movie,
 									onClick = { onMovieSelected(movie) },

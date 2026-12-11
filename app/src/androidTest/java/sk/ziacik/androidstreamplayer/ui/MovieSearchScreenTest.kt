@@ -65,6 +65,29 @@ class MovieSearchScreenTest {
 	}
 
 	@Test
+	fun replacingSearchResultsWhileGridIsVisibleKeepsCardsSelectable() {
+		var selected: Movie? = null
+		val other = matrix().copy(tmdbId = 1571716, title = "Other", originalTitle = "Other")
+		val catalog = object : MovieCatalog {
+			override suspend fun search(query: String): List<Movie> =
+				if (query == "Matrix") listOf(matrix()) else listOf(other)
+			override suspend fun externalIds(tmdbId: Int): MovieExternalIds = MovieExternalIds(null)
+		}
+		val controller = MovieSearchController(scope, catalog, debounceMs = 0)
+		composeRule.setContent {
+			MovieSearchScreen(controller = controller, onMovieSelected = { selected = it })
+		}
+		repeat(5) {
+			composeRule.runOnIdle { controller.setQuery("Matrix") }
+			composeRule.onNodeWithTag("movie-603").assertIsDisplayed()
+			composeRule.runOnIdle { controller.setQuery("Other") }
+			composeRule.onNodeWithTag("movie-1571716").assertIsDisplayed()
+		}
+		composeRule.onNodeWithTag("movie-1571716").performClick()
+		composeRule.runOnIdle { assertEquals(other, selected) }
+	}
+
+	@Test
 	fun landingShowsResumeWatchingAndClickReturnsStoredEntry() {
 		var resumed: WatchProgressEntry? = null
 		val entry = watchProgressEntry()
