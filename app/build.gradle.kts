@@ -27,15 +27,15 @@ val releaseKeyPassword = System.getenv("KINO_KEY_PASSWORD")
 val torrServerAssets = mapOf(
     "x86_64" to Pair(
         "TorrServer-android-amd64",
-        "b0ffd094e22e09b41e171bc0f06f865bcd8da9e089501e58d65b5dbe79249d54",
+        "f57e5b4df291cb6c66e669818350388b71c90ca5429e23b002bda5d921ef4810",
     ),
     "arm64-v8a" to Pair(
         "TorrServer-android-arm64",
-        "760f18c6837c7fc1c440726a14e7534e3baca914b780fbc3ec28a38b6158aaf0",
+        "168045641261c30cef6ce035ad0d14cda74b143f242f844a0733b04680401522",
     ),
     "armeabi-v7a" to Pair(
         "TorrServer-android-arm7",
-        "852e15b8d4739ac94ce0e046bba5c7a929b2ad75f980849cef10c668971ee764",
+        "b0268b7394aa070b9272d94314dddc39d986f20dffb7ce582514a301fe15f486",
     ),
 )
 val torrServerAbis = providers.gradleProperty("torrserverAbi")
@@ -96,7 +96,7 @@ val prepareTorrServerBinary = tasks.register("prepareTorrServerBinary") {
             outputFile.delete()
 
             val url = URI(
-                "https://github.com/YouROK/TorrServer/releases/download/MatriX.150/$assetName",
+                "https://github.com/YouROK/TorrServer/releases/download/MatriX.152/$assetName",
             ).toURL()
             logger.lifecycle("Downloading TorrServer $assetName")
             url.openConnection().apply {
@@ -134,8 +134,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // Bump both values for a new release, then push a matching v<versionName> Git tag.
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "TMDB_API_KEY", "\"${tmdbApiKey.get()}\"")
         buildConfigField("String", "OPENSUBTITLES_API_KEY", "\"${openSubtitlesApiKey.get()}\"")
