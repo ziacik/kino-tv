@@ -22,6 +22,11 @@ class TorrentSearchController(
 	private var searchJob: Job? = null
 	private var generation = 0L
 
+	/** Re-entering the same detail must not restart a completed or active search. */
+	fun ensureOpen(movie: Movie) {
+		if (state.value.movie?.contentKey != movie.contentKey) open(movie)
+	}
+
 	fun open(movie: Movie) {
 		searchJob?.cancel()
 		generation += 1

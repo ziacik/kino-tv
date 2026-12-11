@@ -22,9 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,27 +54,28 @@ fun MovieDetailScreen(
 ) {
     val torrentState by torrentController.state.collectAsState()
     val seriesState by seriesController.state.collectAsState()
-    var selectedEpisode by remember(movie.contentKey) { mutableStateOf<Movie?>(null) }
-
-    LaunchedEffect(movie.contentKey) {
-        selectedEpisode = null
-        torrentController.clear()
-        if (movie.mediaType == MediaType.SERIES) {
-            seriesController.open(movie)
-        } else {
-            seriesController.clear()
-            torrentController.open(movie)
-        }
+    val selectedEpisode = torrentState.movie?.takeIf {
+        movie.mediaType == MediaType.SERIES &&
+            it.mediaType == MediaType.EPISODE && it.tmdbId == movie.tmdbId
     }
 
-    LaunchedEffect(selectedEpisode?.contentKey) {
-        selectedEpisode?.let(torrentController::open)
+    // The detail leaves composition while playing. Controllers outlive the player
+    // and keep the current selection and results until the detail is actually closed.
+    LaunchedEffect(movie.contentKey) {
+        if (movie.mediaType == MediaType.SERIES) {
+            if (seriesController.state.value.show?.contentKey != movie.contentKey) {
+                torrentController.clear()
+                seriesController.open(movie)
+            }
+        } else {
+            seriesController.clear()
+            torrentController.ensureOpen(movie)
+        }
     }
 
     BackHandler {
         if (selectedEpisode != null) {
             torrentController.clear()
-            selectedEpisode = null
         } else {
             seriesController.clear()
             onBack()
@@ -170,7 +168,7 @@ fun MovieDetailScreen(
                             state = seriesState,
                             onSeasonSelected = seriesController::selectSeason,
                             onEpisodeSelected = { episode ->
-                                selectedEpisode = seriesController.episodeMovie(episode)
+                                torrentController.open(seriesController.episodeMovie(episode))
                             },
                             onRetry = seriesController::retry,
                             modifier = Modifier
@@ -191,7 +189,6 @@ fun MovieDetailScreen(
                                 TextButton(
                                     onClick = {
                                         torrentController.clear()
-                                        selectedEpisode = null
                                     },
                                     modifier = Modifier.testTag("back-to-episodes"),
                                 ) {

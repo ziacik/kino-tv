@@ -60,6 +60,7 @@ class KinoAppTest {
 	@Test
 	fun homeDashboardIsEntryPointAndSearchIsOneActionAway() {
 		val catalog = FakeCatalog
+		var searchCalls = 0
 		val movieSearchController = MovieSearchController(
 			scope = scope,
 			catalog = catalog,
@@ -68,7 +69,11 @@ class KinoAppTest {
 		val torrentSearchController = TorrentSearchController(
 			scope = scope,
 			catalog = catalog,
-			provider = TorrentSearchProvider { request -> listOf(torrent(request)) },
+			provider = TorrentSearchProvider { request ->
+				searchCalls += 1
+				check(searchCalls == 1) { "Unexpected search on return from playback" }
+				listOf(torrent(request))
+			},
 		)
 		val playbackController = PlaybackController(
 			scope = scope,
@@ -119,6 +124,8 @@ class KinoAppTest {
 		composeRule.waitUntil(timeoutMillis = 5_000) {
 			composeRule.onAllNodes(hasTestTag("movie-detail")).fetchSemanticsNodes().isNotEmpty()
 		}
+		composeRule.onNodeWithTag("torrent-hit-1").assertIsDisplayed()
+		composeRule.runOnIdle { assertEquals(1, searchCalls) }
 	}
 
 	@Test

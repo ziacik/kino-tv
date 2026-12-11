@@ -126,6 +126,26 @@ class TorrentSearchControllerTest {
 		)
 	}
 
+	@Test
+	fun `reentering detail retains results until explicitly cleared`() = runTest {
+		val provider = RecordingMovieProvider(results = listOf(result("first")))
+		val controller = TorrentSearchController(this, FakeCatalog(), provider)
+		val movie = Movie.directSearch("Film")
+		controller.ensureOpen(movie)
+		advanceUntilIdle()
+		provider.error = java.net.ProtocolException("transient")
+		controller.ensureOpen(movie)
+		advanceUntilIdle()
+		assertEquals(1, provider.requests.size)
+		assertEquals(listOf(result("first")), controller.state.value.results)
+
+		controller.clear()
+		controller.ensureOpen(movie)
+		advanceUntilIdle()
+		assertEquals(2, provider.requests.size)
+		assertEquals("Search failed", controller.state.value.errorMessage)
+	}
+
 	private fun matrix() = movie(603, "The Matrix", 1999)
 
 	private fun movie(
