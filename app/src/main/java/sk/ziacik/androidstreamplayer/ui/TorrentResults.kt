@@ -106,7 +106,7 @@ fun TorrentResults(
 						color = MaterialTheme.colorScheme.onSurface,
 					)
 					Text(
-						text = state.errorMessage ?: "Search failed",
+						text = state.errorMessage,
 						style = MaterialTheme.typography.bodyMedium,
 						color = MaterialTheme.colorScheme.onSurfaceVariant,
 					)
